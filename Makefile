@@ -1,3 +1,19 @@
+# SNU ----------------------------------------------------
+# Please specify your student ID:
+STUDENTID =
+
+# Do not change the following PANUM
+PANUM = pa1
+_PANUM = $(strip $(PANUM))
+ifndef STUDENTID
+$(error Please set STUDENTID in Makefile)
+endif
+ifneq ($(shell git rev-parse --abbrev-ref HEAD), $(_PANUM))
+$(error You are not on $(_PANUM) branch; do "$$ git checkout $(_PANUM)")
+endif
+_STUDENTID = $(strip $(STUDENTID))
+#---------------------------------------------------------
+
 K=kernel
 U=user
 
