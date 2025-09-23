@@ -1,0 +1,36 @@
+//-------------------------------------------------------------------
+//
+// 4190.307: Operating Systems (Fall 2025)
+//
+// Project #2: Ping, Pong
+//
+// Jin-Soo Kim (jinsoo.kim@snu.ac.kr)
+// Dept. of Computer Science and Enginnering
+// Seoul National University
+//
+//-------------------------------------------------------------------
+
+#ifdef SNU
+
+// m_ipi_page is accessible only in machine mode (M-mode).
+// You may add additional per-hart fields here, as long as the total
+// size does not exceed 4096 bytes.
+// Resize pad[] so the overall structure size is exactly 4096 bytes.
+
+struct m_ipi_page_t {
+	struct {
+		volatile uint64 cnt;
+	} hart[NCPU];
+
+	char pad[4096 - sizeof(uint64)*NCPU];
+} __attribute__((aligned(4096)));
+
+extern struct m_ipi_page_t m_ipi_page;
+extern volatile int nharts;
+
+extern void ipi_init();
+extern void machinevec();
+
+#endif
+
+

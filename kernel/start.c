@@ -3,6 +3,9 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "defs.h"
+#ifdef SNU
+#include "ipi.h"
+#endif
 
 void main();
 void timerinit();
@@ -32,10 +35,23 @@ start()
   w_mideleg(0xffff);
   w_sie(r_sie() | SIE_SEIE | SIE_STIE);
 
+#ifdef SNU
+	ipi_init();
+
+  if ((sizeof(struct m_ipi_page_t) != 4096) && (r_mhartid() == 0))
+    panic("m_ipi_page != 4096");
+
+	// make m_ipi_page accessible only from M-mode
+	w_pmpaddr0(pmp_napot_addr((uint64) &m_ipi_page, 4096));
+	w_pmpaddr1(0ull);
+	w_pmpaddr2(0x3fffffffffffffull);
+	w_pmpcfg0((uint64)((0xf << 16) | (3 << 3)));
+#else
   // configure Physical Memory Protection to give supervisor mode
   // access to all of physical memory.
   w_pmpaddr0(0x3fffffffffffffull);
   w_pmpcfg0(0xf);
+#endif
 
   // ask for clock interrupts.
   timerinit();

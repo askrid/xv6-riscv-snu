@@ -219,6 +219,27 @@ w_pmpaddr0(uint64 x)
   asm volatile("csrw pmpaddr0, %0" : : "r" (x));
 }
 
+#ifdef SNU
+static inline void
+w_pmpaddr1(uint64 x)
+{
+  asm volatile("csrw pmpaddr1, %0" : : "r" (x));
+}
+
+static inline void
+w_pmpaddr2(uint64 x)
+{
+  asm volatile("csrw pmpaddr2, %0" : : "r" (x));
+}
+
+inline uint64 pmp_napot_addr(uint64 base, uint64 size)
+{
+	uint64 sz_log2 = __builtin_ctzll(size);
+	uint64 addr = (base >> 2) | ((1ULL << (sz_log2 - 3)) - 1);
+	return addr;
+}
+#endif
+
 // use riscv's sv39 page table scheme.
 #define SATP_SV39 (8L << 60)
 
