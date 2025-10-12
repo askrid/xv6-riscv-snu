@@ -57,14 +57,24 @@ machinetrap(uint64 mcause, uint64 arg0, uint64 arg1)
   if ((mcause & (1ULL << 63)) && ((mcause & 0xFF) == 3)) {
     uint64 hartid = r_mhartid();
     
-    // Increment the counter for this hart
-    m_ipi_page.hart[hartid].cnt++;
-    
-    // Clear MSIP to acknowledge the interrupt
+    // Must do this before re-enabling interrupts to avoid immediate re-entry
     volatile uint32 *msip = (uint32*)CLINT_MSIP(hartid);
     *msip = 0;
     
-    return 0;  // Don't increment mepc
+    // Increment the counter atomically
+    // Use atomic fetch-and-add to prevent races with nested interrupts
+    __sync_fetch_and_add(&m_ipi_page.hart[hartid].cnt, 1);
+    
+    // Re-enable machine interrupts to allow nested interrupts
+    // mstatus.MIE is bit 3
+    uint64 mstatus = r_mstatus();
+    mstatus |= (1L << 3);  // Set MIE bit
+    w_mstatus(mstatus);
+    
+    // Note: Interrupts are now enabled, nested M-mode interrupts can occur
+    // When we return via mret, hardware will restore the previous interrupt state
+    
+    return 0;
   }
   
   // Unknown trap cause - shouldn't happen

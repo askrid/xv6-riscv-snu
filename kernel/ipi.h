@@ -20,9 +20,13 @@
 struct m_ipi_page_t {
 	struct {
 		volatile uint64 cnt;
+		// Pad to cache line size (64 bytes) to prevent false sharing
+		// When multiple harts update counters simultaneously, this avoids
+		// cache line bouncing between cores
+		char pad[64 - sizeof(uint64)];
 	} hart[NCPU];
 
-	char pad[4096 - sizeof(uint64)*NCPU];
+	char pad[4096 - (64 * NCPU)];
 } __attribute__((aligned(4096)));
 
 extern struct m_ipi_page_t m_ipi_page;
