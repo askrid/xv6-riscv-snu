@@ -48,27 +48,33 @@ handle_machine_swi:
         # Get current hart ID
         csrr t0, mhartid
         
-        # Clear MSIP to acknowledge interrupt
-        # CLINT_MSIP(hartid) = 0x2000000 + 4*hartid
-        li t1, 0x2000000
-        slli t2, t0, 2
-        add t1, t1, t2
-        sw zero, 0(t1)          # Clear MSIP
-        
         # Get pointer to this hart's IPI data
         la t1, m_ipi_page
         slli t2, t0, 6          # t2 = hartid * 64
         add t1, t1, t2          # t1 = &m_ipi_page.hart[hartid]
         
-        # Increment cnt
-        ld t2, 0(t1)            # Load cnt
-        addi t2, t2, 1          # Increment
-        sd t2, 0(t1)            # Store back
-        
-        # Decrement pending
+        # Check if pending > 0
         ld t2, 8(t1)            # Load pending
+        blez t2, clear_spurious # If pending <= 0, spurious interrupt
+        
+        # Clear MSIP
+        # CLINT_MSIP(hartid) = 0x2000000 + 4*hartid
+        li t3, 0x2000000
+        slli t4, t0, 2
+        add t3, t3, t4
+        sw zero, 0(t3)          # Clear MSIP
+        
+        # Increment cnt (no race - only this hart modifies its own cnt)
+        ld t3, 0(t1)            # Load cnt
+        addi t3, t3, 1          # Increment
+        sd t3, 0(t1)            # Store back
+        
+        # Atomically decrement pending (other harts may be incrementing it)
+        addi t4, t1, 8          # t4 = &pending
+1:      lr.d t2, (t4)           # Load-reserved pending
         addi t2, t2, -1         # Decrement
-        sd t2, 8(t1)            # Store back
+        sc.d t3, t2, (t4)       # Store-conditional
+        bnez t3, 1b             # Retry if another hart modified it
         
         # If still pending > 0, re-trigger MSIP for next interrupt
         bgtz t2, retrigger_msip
@@ -86,6 +92,14 @@ retrigger_msip:
         
         j restore_and_return
 
+clear_spurious:
+        # Spurious interrupt - just clear MSIP and return
+        li t1, 0x2000000
+        slli t2, t0, 2
+        add t1, t1, t2
+        sw zero, 0(t1)          # Clear MSIP
+        j restore_and_return
+
 handle_ecall:
         # Check command code in a1
         # MCMD_PING = 0, MCMD_PONG = 1
@@ -93,16 +107,18 @@ handle_ecall:
         bnez t0, handle_pong    # If not 0, must be pong
         
 handle_ping:
-        # Increment pending counter
+        # Atomically increment pending counter
         ld t0, 56(sp)           # Load original a0 (target hart)
         la t1, m_ipi_page
         slli t2, t0, 6          # t2 = hart * 64
         add t1, t1, t2          # t1 = &m_ipi_page.hart[target_hart]
+        addi t1, t1, 8          # t1 = &pending
         
-        # pending++
-        ld t2, 8(t1)            # Load pending
+        # Atomic pending++
+1:      lr.d t2, (t1)           # Load-reserved pending
         addi t2, t2, 1          # Increment
-        sd t2, 8(t1)            # Store back
+        sc.d t3, t2, (t1)       # Store-conditional
+        bnez t3, 1b             # Retry if another hart modified it
         
         # Set MSIP to trigger interrupt
         # If already set, the interrupt handler will re-trigger based on pending
