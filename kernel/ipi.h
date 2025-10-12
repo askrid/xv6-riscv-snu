@@ -30,6 +30,21 @@ extern volatile int nharts;
 
 extern void ipi_init();
 extern void machinevec();
+extern int machinetrap(uint64 mcause, int target_hart);
+
+static inline void
+w_mtvec(uint64 x)
+{
+  asm volatile("csrw mtvec, %0" : : "r" (x));
+}
+
+static inline uint64
+r_mtvec()
+{
+  uint64 x;
+  asm volatile("csrr %0, mtvec" : "=r" (x) );
+  return x;
+}
 
 #endif
 

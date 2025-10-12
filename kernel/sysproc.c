@@ -7,6 +7,10 @@
 #include "proc.h"
 #include "vm.h"
 
+#ifdef SNU
+#include "ipi.h"
+#endif
+
 uint64
 sys_exit(void)
 {
@@ -110,11 +114,24 @@ sys_uptime(void)
 uint64
 sys_ping(void)
 {
-	// PA2: FILL HERE
-
-
-
-
+	int hart;
+	
+	// Get the hart number argument from user space
+	argint(0, &hart);
+	
+	// Validate hart number against actual number of harts
+	if (hart < 0 || hart >= nharts) {
+		return -1;
+	}
+	
+	// Issue ecall to M-mode with hart number in a0
+	// The M-mode handler will send the IPI
+	asm volatile(
+		"mv a0, %0\n\t"
+		"ecall"
+		: : "r"(hart) : "a0", "memory"
+	);
+	
 	return 0;
 }
 
