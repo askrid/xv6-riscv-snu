@@ -42,15 +42,21 @@ machinevec:
         sd t5, 232(sp)
         sd t6, 240(sp)
         
-        # Prepare arguments for machinetrap(mcause, target_hart)
+        # Prepare arguments for machinetrap(mcause, arg0, arg1)
         csrr a0, mcause         # arg0: mcause
-        ld a1, 72(sp)           # arg1: target_hart (original a0 value)
+        ld a1, 72(sp)           # arg1: original a0 (data)
+        ld a2, 80(sp)           # arg2: original a1 (command code)
         
         # Call C handler
         call machinetrap
         
-        # If return value is non-zero, increment mepc by 4
-        beqz a0, skip_mepc_inc
+        # Save return value - will be restored to a0 for S-mode
+        sd a0, 72(sp)           # Save return value to stack (will restore to a0)
+        
+        # Always increment mepc by 4 for ecall
+        csrr t0, mcause
+        li t1, 9
+        bne t0, t1, skip_mepc_inc
         csrr t0, mepc
         addi t0, t0, 4
         csrw mepc, t0
@@ -76,7 +82,7 @@ skip_mepc_inc:
         ld t5, 232(sp)
         ld t6, 240(sp)
         
-        # Restore original sp and t0 last
+        # Restore original sp last
         ld sp, 8(sp)            # Restore original sp
         
         mret      

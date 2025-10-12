@@ -24,16 +24,33 @@ volatile int nharts = 0;
 __attribute__ ((aligned (16))) char m_stack[4096 * NCPU];
 
 // M-mode trap handler (called from machinevec assembly)
-// Returns non-zero if mepc should be incremented (for ecall)
-int
-machinetrap(uint64 mcause, int target_hart)
+// arg0: data (e.g., target hart)
+// arg1: command code (MCMD_PING or MCMD_PONG)
+// Returns: value to put in a0, or special mepc handling code
+uint64
+machinetrap(uint64 mcause, uint64 arg0, uint64 arg1)
 {
   // Check if it's an ecall from S-mode (mcause == 9)
   if (mcause == 9) {
-    // Send IPI by writing to CLINT MSIP register
-    volatile uint32 *msip = (uint32*)CLINT_MSIP(target_hart);
-    *msip = 1;  // Now set MSIP to trigger the interrupt
-    return 1;   // Increment mepc to skip ecall instruction
+    uint64 cmd = arg1;
+    
+    if (cmd == MCMD_PING) {
+      // Send IPI by writing to CLINT MSIP register
+      int target_hart = (int)arg0;
+      volatile uint32 *msip = (uint32*)CLINT_MSIP(target_hart);
+      *msip = 1;  // Set MSIP to trigger the interrupt
+      return 0;   // Return value doesn't matter for ping
+    }
+    else if (cmd == MCMD_PONG) {
+      // Read and return the counter value for the specified hart
+      int hart = (int)arg0;
+      if (hart >= 0 && hart < nharts) {
+        return m_ipi_page.hart[hart].cnt;
+      }
+      return 0;  // Invalid hart
+    }
+    
+    return 0;  // Unknown command
   }
   
   // Check if it's a machine software interrupt (mcause MSB set, code 3)

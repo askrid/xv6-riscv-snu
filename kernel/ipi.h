@@ -30,7 +30,11 @@ extern volatile int nharts;
 
 extern void ipi_init();
 extern void machinevec();
-extern int machinetrap(uint64 mcause, int target_hart);
+extern uint64 machinetrap(uint64 mcause, uint64 arg0, uint64 arg1);
+
+// M-mode ecall command codes
+#define MCMD_PING 0
+#define MCMD_PONG 1
 
 static inline void
 w_mtvec(uint64 x)
