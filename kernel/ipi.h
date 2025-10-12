@@ -17,16 +17,17 @@
 // size does not exceed 4096 bytes.
 // Resize pad[] so the overall structure size is exactly 4096 bytes.
 
-struct m_ipi_page_t {
-	struct {
-		volatile uint64 cnt;
-		// Pad to cache line size (64 bytes) to prevent false sharing
-		// When multiple harts update counters simultaneously, this avoids
-		// cache line bouncing between cores
-		char pad[64 - sizeof(uint64)];
-	} hart[NCPU];
+// Per-hart IPI counter entry (64 bytes to avoid false sharing)
+struct m_ipi_hart_t {
+	volatile uint64 cnt;      // Total ping() invocations (incremented on each interrupt)
+	volatile uint64 pending;  // Number of pending IPIs waiting to be delivered
+	char _pad[48];            // Pad to 64 bytes (cache line size)
+} __attribute__((aligned(64)));
 
-	char pad[4096 - (64 * NCPU)];
+// M-mode IPI page (exactly 4096 bytes, M-mode accessible only)
+struct m_ipi_page_t {
+	struct m_ipi_hart_t hart[NCPU];  // 8 * 64 = 512 bytes
+	char _pad[3584];                  // 4096 - 512 = 3584 bytes
 } __attribute__((aligned(4096)));
 
 extern struct m_ipi_page_t m_ipi_page;
@@ -34,7 +35,6 @@ extern volatile int nharts;
 
 extern void ipi_init();
 extern void machinevec();
-extern uint64 machinetrap(uint64 mcause, uint64 arg0, uint64 arg1);
 
 // M-mode ecall command codes
 #define MCMD_PING 0
