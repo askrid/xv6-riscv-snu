@@ -70,6 +70,8 @@ handle_msi:
         addi t4, t4, 1          # Increment
         sd t4, 0(t1)            # Store back
         
+        fence w, w
+
         # If still pending > 0, re-trigger MSIP for next interrupt
         bgtz t3, retrigger_msi
         
@@ -92,6 +94,8 @@ retrigger_msi:
         add t2, t2, t3
         li t4, 1
         sw t4, 0(t2)            # Set MSIP again
+        
+        fence w, w
         
         # Release lock
         sd zero, 16(t1)         # lock = 0
@@ -121,6 +125,8 @@ handle_ping:
         ld t3, 8(t1)            # Load pending
         addi t3, t3, 1          # Increment
         sd t3, 8(t1)            # Store back
+
+        fence w, w
         
         # Set MSIP to trigger interrupt
         ld t0, 56(sp)           # Load target hart
@@ -129,6 +135,8 @@ handle_ping:
         add t4, t4, t5          # t4 = &CLINT_MSIP(target_hart)
         li t5, 1
         sw t5, 0(t4)            # Set MSIP
+        
+        fence w, w
         
         # Release lock (offset 16)
         sd zero, 16(t1)         # lock = 0
