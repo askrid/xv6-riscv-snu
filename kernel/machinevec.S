@@ -48,38 +48,38 @@ handle_machine_swi:
         # Get current hart ID
         csrr t0, mhartid
         
+        # Clear MSIP immediately to acknowledge interrupt
+        # CLINT_MSIP(hartid) = 0x2000000 + 4*hartid
+        li t1, 0x2000000
+        slli t2, t0, 2
+        add t1, t1, t2
+        sw zero, 0(t1)          # Clear MSIP
+        
         # Get pointer to this hart's IPI data
         la t1, m_ipi_page
         slli t2, t0, 6          # t2 = hartid * 64
         add t1, t1, t2          # t1 = &m_ipi_page.hart[hartid]
         
-        # Check if pending > 0
-        ld t2, 8(t1)            # Load pending
-        blez t2, clear_spurious # If pending <= 0, spurious interrupt
-        
-        # Clear MSIP
-        # CLINT_MSIP(hartid) = 0x2000000 + 4*hartid
-        li t3, 0x2000000
-        slli t4, t0, 2
-        add t3, t3, t4
-        sw zero, 0(t3)          # Clear MSIP
-        
-        # Increment cnt (no race - only this hart modifies its own cnt)
-        ld t3, 0(t1)            # Load cnt
-        addi t3, t3, 1          # Increment
-        sd t3, 0(t1)            # Store back
-        
-        # Atomically decrement pending (other harts may be incrementing it)
+        # Atomically check and decrement pending
+        # If pending was 0, don't increment cnt (spurious interrupt)
         addi t4, t1, 8          # t4 = &pending
 1:      lr.d t2, (t4)           # Load-reserved pending
-        addi t2, t2, -1         # Decrement
-        sc.d t3, t2, (t4)       # Store-conditional
-        bnez t3, 1b             # Retry if another hart modified it
+        blez t2, 2f             # If pending <= 0, spurious - just return
+        addi t3, t2, -1         # Decrement
+        sc.d t5, t3, (t4)       # Store-conditional
+        bnez t5, 1b             # Retry if conflict
         
+        # Successfully decremented pending (was > 0)
+        # Now increment cnt
+        ld t5, 0(t1)            # Load cnt
+        addi t5, t5, 1          # Increment
+        sd t5, 0(t1)            # Store back
+        
+        # t3 now has new pending value (after decrement)
         # If still pending > 0, re-trigger MSIP for next interrupt
-        bgtz t2, retrigger_msip
+        bgtz t3, retrigger_msip
         
-        j restore_and_return
+2:      j restore_and_return
 
 retrigger_msip:
         # Re-set MSIP to deliver next pending interrupt
@@ -90,14 +90,6 @@ retrigger_msip:
         li t3, 1
         sw t3, 0(t1)            # Set MSIP again
         
-        j restore_and_return
-
-clear_spurious:
-        # Spurious interrupt - just clear MSIP and return
-        li t1, 0x2000000
-        slli t2, t0, 2
-        add t1, t1, t2
-        sw zero, 0(t1)          # Clear MSIP
         j restore_and_return
 
 handle_ecall:
