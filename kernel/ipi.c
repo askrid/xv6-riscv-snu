@@ -31,6 +31,12 @@ ipi_init()
   // nharts count the total number of actual harts
   __sync_fetch_and_add(&nharts, 1);
   
+  // Initialize this hart's IPI data
+  uint64 hartid = r_mhartid();
+  m_ipi_page.hart[hartid].cnt = 0;
+  m_ipi_page.hart[hartid].pending = 0;
+  m_ipi_page.hart[hartid].lock = 0;
+  
   // Clear ecall from S-mode delegation
   uint64 medeleg = r_medeleg();
   medeleg &= ~(1L << 9);
@@ -50,7 +56,6 @@ ipi_init()
   w_mie(mie);
   
   // Clear any pending machine software interrupt for this hart
-  uint64 hartid = r_mhartid();
   volatile uint32 *msip = (uint32*)CLINT_MSIP(hartid);
   *msip = 0;
 }

@@ -115,24 +115,16 @@ uint64
 sys_ping(void)
 {
 	int hart;
-	
-	// Get the hart number argument from user space
 	argint(0, &hart);
-	
-	// Validate hart number against actual number of harts
 	if (hart < 0 || hart >= nharts) {
 		return -1;
 	}
-	
-	// Issue ecall to M-mode with hart number in a0, command in a1
-	// The M-mode handler will send the IPI
 	asm volatile(
 		"mv a0, %0\n\t"
 		"li a1, %1\n\t"
 		"ecall"
 		: : "r"(hart), "i"(MCMD_PING) : "a0", "a1", "memory"
 	);
-	
 	return 0;
 }
 
@@ -142,17 +134,10 @@ sys_pong(void)
 {
 	int hart;
 	uint64 cnt;
-	
-	// Get the hart number argument from user space
 	argint(0, &hart);
-	
-	// Validate hart number against actual number of harts
 	if (hart < 0 || hart >= nharts) {
 		return -1;
 	}
-	
-	// Issue ecall to M-mode with hart number in a0, command in a1
-	// The M-mode handler will read and return the counter value
 	asm volatile(
 		"mv a0, %1\n\t"
 		"li a1, %2\n\t"
@@ -162,7 +147,6 @@ sys_pong(void)
 		: "r"(hart), "i"(MCMD_PONG)
 		: "a0", "a1", "memory"
 	);
-	
 	return cnt;
 }
 #endif

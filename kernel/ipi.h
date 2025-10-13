@@ -21,7 +21,8 @@
 struct m_ipi_hart_t {
 	volatile uint64 cnt;      // Total ping() invocations (incremented on each interrupt)
 	volatile uint64 pending;  // Number of pending IPIs waiting to be delivered
-	char _pad[48];            // Pad to 64 bytes (cache line size)
+	volatile uint64 lock;     // Spinlock for this hart's IPI data
+	char _pad[40];            // Pad to 64 bytes (cache line size)
 } __attribute__((aligned(64)));
 
 // M-mode IPI page (exactly 4096 bytes, M-mode accessible only)

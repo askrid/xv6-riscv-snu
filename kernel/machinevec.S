@@ -44,52 +44,57 @@ machinevec:
         srli t2, t0, 63
         beqz t2, unknown_trap
         
-handle_machine_swi:
+handle_msi:
         # Get current hart ID
         csrr t0, mhartid
-        
-        # Clear MSIP immediately to acknowledge interrupt
-        # CLINT_MSIP(hartid) = 0x2000000 + 4*hartid
-        li t1, 0x2000000
-        slli t2, t0, 2
-        add t1, t1, t2
-        sw zero, 0(t1)          # Clear MSIP
         
         # Get pointer to this hart's IPI data
         la t1, m_ipi_page
         slli t2, t0, 6          # t2 = hartid * 64
         add t1, t1, t2          # t1 = &m_ipi_page.hart[hartid]
         
-        # Atomically check and decrement pending
-        # If pending was 0, don't increment cnt (spurious interrupt)
-        addi t4, t1, 8          # t4 = &pending
-1:      lr.d t2, (t4)           # Load-reserved pending
-        blez t2, 2f             # If pending <= 0, spurious - just return
-        addi t3, t2, -1         # Decrement
-        sc.d t5, t3, (t4)       # Store-conditional
-        bnez t5, 1b             # Retry if conflict
+        # Acquire lock for this hart (offset 16)
+        addi t2, t1, 16         # t2 = &lock
+        li t3, 1
+1:      amoswap.d.aq t4, t3, (t2)  # Atomic swap with acquire semantics
+        bnez t4, 1b             # If was locked (returned 1), retry
         
-        # Successfully decremented pending (was > 0)
-        # Now increment cnt
-        ld t5, 0(t1)            # Load cnt
-        addi t5, t5, 1          # Increment
-        sd t5, 0(t1)            # Store back
+        # Lock acquired - critical section
+        # Decrement pending
+        ld t3, 8(t1)            # Load pending
+        addi t3, t3, -1         # Decrement
+        sd t3, 8(t1)            # Store back
         
-        # t3 now has new pending value (after decrement)
+        # Increment cnt
+        ld t4, 0(t1)            # Load cnt
+        addi t4, t4, 1          # Increment
+        sd t4, 0(t1)            # Store back
+        
         # If still pending > 0, re-trigger MSIP for next interrupt
-        bgtz t3, retrigger_msip
+        bgtz t3, retrigger_msi
         
-2:      j restore_and_return
+        # Clear MSIP and release lock
+        csrr t0, mhartid
+        li t2, 0x2000000
+        slli t3, t0, 2
+        add t2, t2, t3
+        sw zero, 0(t2)          # Clear MSIP
+        
+        # Release lock
+        sd zero, 16(t1)         # lock = 0
+        j restore_and_return
 
-retrigger_msip:
+retrigger_msi:
         # Re-set MSIP to deliver next pending interrupt
         csrr t0, mhartid
-        li t1, 0x2000000
-        slli t2, t0, 2
-        add t1, t1, t2
-        li t3, 1
-        sw t3, 0(t1)            # Set MSIP again
+        li t2, 0x2000000
+        slli t3, t0, 2
+        add t2, t2, t3
+        li t4, 1
+        sw t4, 0(t2)            # Set MSIP again
         
+        # Release lock
+        sd zero, 16(t1)         # lock = 0
         j restore_and_return
 
 handle_ecall:
@@ -99,27 +104,34 @@ handle_ecall:
         bnez t0, handle_pong    # If not 0, must be pong
         
 handle_ping:
-        # Atomically increment pending counter
+        # Get target hart's IPI data
         ld t0, 56(sp)           # Load original a0 (target hart)
         la t1, m_ipi_page
         slli t2, t0, 6          # t2 = hart * 64
         add t1, t1, t2          # t1 = &m_ipi_page.hart[target_hart]
-        addi t1, t1, 8          # t1 = &pending
         
-        # Atomic pending++
-1:      lr.d t2, (t1)           # Load-reserved pending
-        addi t2, t2, 1          # Increment
-        sc.d t3, t2, (t1)       # Store-conditional
-        bnez t3, 1b             # Retry if another hart modified it
+        # Acquire lock for this hart (offset 16)
+        addi t2, t1, 16         # t2 = &lock
+        li t3, 1
+1:      amoswap.d.aq t4, t3, (t2)  # Atomic swap with acquire semantics
+        bnez t4, 1b             # If was locked (returned 1), retry
+        
+        # Lock acquired - critical section
+        # Increment pending
+        ld t3, 8(t1)            # Load pending
+        addi t3, t3, 1          # Increment
+        sd t3, 8(t1)            # Store back
         
         # Set MSIP to trigger interrupt
-        # If already set, the interrupt handler will re-trigger based on pending
-        ld t0, 56(sp)           # Load target hart again
-        li t1, 0x2000000
-        slli t2, t0, 2
-        add t1, t1, t2          # t1 = &CLINT_MSIP(target_hart)
-        li t3, 1
-        sw t3, 0(t1)            # Set MSIP
+        ld t0, 56(sp)           # Load target hart
+        li t4, 0x2000000
+        slli t5, t0, 2
+        add t4, t4, t5          # t4 = &CLINT_MSIP(target_hart)
+        li t5, 1
+        sw t5, 0(t4)            # Set MSIP
+        
+        # Release lock (offset 16)
+        sd zero, 16(t1)         # lock = 0
         
         # Increment mepc by 4
         csrr t0, mepc
