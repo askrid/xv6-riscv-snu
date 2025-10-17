@@ -124,6 +124,9 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+#ifdef SNU
+  p->lasthart = -1;
+#endif
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -169,6 +172,11 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+#ifdef SNU
+  p->lasthart = -1;
+  p->migcount = 0;
+  p->schedmask = 0;
+#endif
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -227,6 +235,9 @@ userinit(void)
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
+#ifdef LOG
+  PRINTLOG_START;
+#endif
 
   release(&p->lock);
 }
@@ -355,6 +366,10 @@ kexit(int status)
   p->xstate = status;
   p->state = ZOMBIE;
 
+#ifdef LOG
+  PRINTLOG_END;
+#endif
+
   release(&wait_lock);
 
   // Jump into the scheduler, never to return.
@@ -443,6 +458,9 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+#ifdef LOG
+        PRINTLOG_START;
+#endif
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
@@ -493,6 +511,9 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+#ifdef LOG
+  PRINTLOG_END;
+#endif
   sched();
   release(&p->lock);
 }
@@ -554,6 +575,9 @@ sleep(void *chan, struct spinlock *lk)
   // Go to sleep.
   p->chan = chan;
   p->state = SLEEPING;
+#ifdef LOG
+  PRINTLOG_END;
+#endif
 
   sched();
 

@@ -104,4 +104,27 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  // PA3: DO NOT TOUCH---------
+#ifdef SNU
+  int lasthart;                // last hart on which this process ran
+  int schedmask;               // bitmask of harts that have executed this process
+  int migcount;                // migration count
+#endif
 };
+
+#ifdef SNU
+extern int nharts;
+
+#ifdef LOG
+#define PRINTLOG_START      printf("%ld %d starts on %d\n", r_time(), p->pid, (int) r_tp())
+#define PRINTLOG_END        printf("%ld %d ends on %d\n", r_time(), p->pid, (int) r_tp())
+#define PRINTLOG_STARTov    printf("%ld 9999 starts on %d\n", r_time(), (int) r_tp())
+#define PRINTLOG_ENDov      printf("%ld 9999 ends on %d\n", r_time(), (int) r_tp())
+#else
+#define PRINTLOG_START
+#define PRINTLOG_END
+#define PRINTLOG_STARTov
+#define PRINTLOG_ENDov
+#endif
+#endif

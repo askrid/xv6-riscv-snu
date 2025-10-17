@@ -10,6 +10,10 @@ void timerinit();
 // entry.S needs one stack per CPU.
 __attribute__ ((aligned (16))) char stack0[4096 * NCPU];
 
+#ifdef SNU
+int nharts = 0;       // number of online harts
+#endif
+
 // entry.S jumps here in machine mode on stack0.
 void
 start()
@@ -43,6 +47,10 @@ start()
   // keep each CPU's hartid in its tp register, for cpuid().
   int id = r_mhartid();
   w_tp(id);
+
+#ifdef SNU
+  __sync_fetch_and_add(&nharts, 1);
+#endif
 
   // switch to supervisor mode and jump to main().
   asm volatile("mret");

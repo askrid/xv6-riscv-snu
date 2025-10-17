@@ -42,3 +42,6 @@ entry("getpid");
 entry("sbrk");
 entry("pause");
 entry("uptime");
+# SNU: PA3
+entry("time");
+entry("pin");

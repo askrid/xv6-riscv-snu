@@ -105,3 +105,29 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+#ifdef SNU
+uint64
+sys_time(void)
+{
+  return r_time();
+}
+
+uint64
+sys_pin(void)
+{
+  // PA3: FILL HERE
+
+
+
+
+
+
+
+
+
+
+
+  return 0;
+}
+#endif

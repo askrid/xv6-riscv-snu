@@ -18,17 +18,21 @@ args = parser.parse_args()
 
 class QEMU(object):
 
-    def __init__(self, reset=False):
-        if reset:
+    def __init__(self, reset=False, log=False):
+        if log:
+            self.build_xv6_log()
+            q = ["make", "qemu-log"]
+        else:
             self.build_xv6()
+            q = ["make", "qemu"]
+        if reset:
             self.reset_fs()
-        q = ["make", "qemu"]
         self.proc = subprocess.Popen(q, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT)
         self.output = ""
         self.outbytes = bytearray()       
-        time.sleep(1)
+        time.sleep(5)
 
     def reset_fs(self):
         try:
@@ -40,6 +44,12 @@ class QEMU(object):
     def build_xv6(self):
         try:
             run(["make", "kernel/kernel"], check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Command failed with exit code {e.returncode}")
+
+    def build_xv6_log(self):
+        try:
+            run(["make", "kernel/kernel-log"], check=True)
         except subprocess.CalledProcessError as e:
             print(f"Command failed with exit code {e.returncode}")
 
@@ -198,6 +208,32 @@ def test_usertests(test=""):
     q.cmd("usertests" + opt + "\n")
     q.monitor('^ALL TESTS PASSED', progress='test', timeout=timeout)
     q.stop()
+
+# SNU
+def test_pa3log():
+    q = QEMU(log=True)
+    q.cmd("tasklog\n")
+    q.monitor('^done', progress='.', timeout=100)
+    time.sleep(1)
+    q.stop()
+    q.read()
+    with open('xv6.log', 'w') as f:
+        f.write(q.output)
+    try:
+        run(["./graph.py", "xv6.log", "graph.png"], check=True)
+    except subprocess.CalledProcessError as e:
+        print(f"Command failed with exit code {e.returncode}")
+    print('See graph.png')
+
+def test_pa3():
+    q = QEMU(log=False)
+    q.cmd("task\n")
+    q.monitor('^done', progress='.', timeout=100)
+    time.sleep(1)
+    q.stop()
+    q.read()
+    with open('xv6.log', 'w') as f:
+        f.write(q.output)
 
 def main():
     print(args)

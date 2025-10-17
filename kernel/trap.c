@@ -6,6 +6,20 @@
 #include "proc.h"
 #include "defs.h"
 
+#ifdef SNU
+#define HART_MIG_DELAY  10
+
+void
+msdelay(int ms)
+{
+  uint64 cur = r_time();
+  uint64 target = cur + 10000*ms;
+
+  while (r_time() < target)
+    asm volatile("nop");
+}
+#endif
+
 struct spinlock tickslock;
 uint ticks;
 
@@ -88,6 +102,19 @@ usertrap(void)
 
   // the user page table to switch to, for trampoline.S
   uint64 satp = MAKE_SATP(p->pagetable);
+
+#ifdef SNU
+  // We give the penalty when a process is migrated to another hart
+  int h = cpuid();
+  if (p->pid > 2 && p->lasthart != -1 && p->lasthart != h) {
+    PRINTLOG_STARTov;
+    p->migcount++;
+    msdelay(HART_MIG_DELAY);
+    PRINTLOG_ENDov;
+  }
+  p->lasthart = h;
+  p->schedmask |= (1 << h);
+#endif
 
   // return to trampoline.S; satp value in a0.
   return satp;

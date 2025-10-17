@@ -1,3 +1,19 @@
+# SNU ----------------------------------------------------
+# Please specify your student ID:
+STUDENTID =
+
+# Do not change the following PANUM
+PANUM = pa3
+_PANUM = $(strip $(PANUM))
+ifndef STUDENTID
+$(error Please set STUDENTID in Makefile)
+endif
+ifneq ($(shell git rev-parse --abbrev-ref HEAD), $(_PANUM))
+$(error You are not on $(_PANUM) branch; do "$$ git checkout $(_PANUM)")
+endif
+_STUDENTID = $(strip $(STUDENTID))
+#---------------------------------------------------------
+
 K=kernel
 U=user
 
@@ -29,6 +45,10 @@ OBJS = \
   $K/kernelvec.o \
   $K/plic.o \
   $K/virtio_disk.o
+
+OBJS_LOG := $(OBJS)
+OBJS_LOG := $(OBJS_LOG:$K/proc.o=$K/proc.log.o)
+OBJS_LOG := $(OBJS_LOG:$K/trap.o=$K/trap.log.o)
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -89,13 +109,29 @@ $K/kernel: $(OBJS) $K/kernel.ld
 	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
 	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
 
+$K/kernel-log: $(OBJS_LOG) $K/kernel.ld
+	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel-log $(OBJS_LOG)
+	$(OBJDUMP) -S $K/kernel-log > $K/kernel-log.asm
+	$(OBJDUMP) -t $K/kernel-log | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel-log.sym
+
 $K/%.o: $K/%.S
 	$(CC) -g -c -o $@ $<
+
+$K/proc.log.o: $K/proc.c
+	$(CC) $(CFLAGS) -DLOG -c -o $@ $<
+
+$K/trap.log.o: $K/trap.c
+	$(CC) $(CFLAGS) -DLOG -c -o $@ $<
+
+
 
 tags: $(OBJS)
 	etags kernel/*.S kernel/*.c
 
 ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
+
+$U/tasklog.o:	$U/task.c
+	$(CC) $(CFLAGS) -DLOG -c -o $@ $<
 
 _%: %.o $(ULIB) $U/user.ld
 	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $< $(ULIB)
@@ -143,6 +179,8 @@ UPROGS=\
 	$U/_logstress\
 	$U/_forphan\
 	$U/_dorphan\
+	$U/_task\
+	$U/_tasklog\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
@@ -153,9 +191,11 @@ clean:
 	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
 	*/*.o */*.d */*.asm */*.sym \
 	$K/kernel fs.img \
+	$K/kernel-log \
 	mkfs/mkfs .gdbinit \
         $U/usys.S \
-	$(UPROGS)
+	$(UPROGS) \
+	xv6.log graph.png
 
 # try to generate a unique GDB port
 GDBPORT = $(shell expr `id -u` % 5000 + 25000)
@@ -164,16 +204,17 @@ QEMUGDB = $(shell if $(QEMU) -help | grep -q '^-gdb'; \
 	then echo "-gdb tcp::$(GDBPORT)"; \
 	else echo "-s -p $(GDBPORT)"; fi)
 ifndef CPUS
-CPUS := 3
+CPUS := 4
 endif
 
-QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nographic
+#QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nographic
+QEMUOPTS = -machine virt -bios none -m 128M -smp $(CPUS) -nographic
 QEMUOPTS += -global virtio-mmio.force-legacy=false
 QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0
 QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 
 qemu: check-qemu-version $K/kernel fs.img
-	$(QEMU) $(QEMUOPTS)
+	$(QEMU) $(QEMUOPTS) -kernel $K/kernel
 
 .gdbinit: .gdbinit.tmpl-riscv
 	sed "s/:1234/:$(GDBPORT)/" < $^ > $@
@@ -193,6 +234,21 @@ check-qemu-version:
 	fi
 
 # SNU ----------------------------------------------------
+# qemu-auto is used in ./test-xv6.py
+qemu-auto: check-qemu-version $(K)/kernel-log fs.img
+	$(QEMU) $(QEMUOPTS) -kernel $K/kernel-log
+
+qemu-log: check-qemu-version $(K)/kernel-log fs.img
+	$(QEMU) $(QEMUOPTS) -kernel $K/kernel-log | tee xv6.log
+	@echo "*** The output of xv6 is logged in the 'xv6.log' file." 1>&2
+
+png: xv6.log
+	@./graph.py xv6.log graph.png
+
+graph:
+	./test-xv6.py pa3log
+
+
 TARBALL = ../xv6-$(_PANUM)-$(_STUDENTID).tar.gz
 FILES = ./Makefile ./$K ./$U ./mkfs
 
