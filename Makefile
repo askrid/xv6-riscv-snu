@@ -163,6 +163,8 @@ UPROGS=\
 	$U/_dorphan\
         $U/_ping\
         $U/_pong\
+        $U/_pingtest\
+        $U/_pingconcurrent\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
