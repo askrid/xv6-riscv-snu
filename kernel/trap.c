@@ -191,7 +191,6 @@ kerneltrap()
 void
 clockintr()
 {
-  struct proc *p = myproc();
   if(cpuid() == 0){
     acquire(&tickslock);
     ticks++;
@@ -199,11 +198,13 @@ clockintr()
     release(&tickslock);
   }
 
+#ifdef SNU
+  struct proc *p = myproc();
   if (p && (p->mask != 0) && ((p->mask & (1 << cpuid())) == 0)) {
     printf("hart %d trying to run proc %d while the mask is set to %d\n", cpuid(), p->pid, p->mask);
     panic("kerneltrap");
   }
-
+#endif
 
   // ask for the next timer interrupt. this also clears
   // the interrupt request. 1000000 is about a tenth
