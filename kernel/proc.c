@@ -54,6 +54,9 @@ procinit(void)
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
+#ifdef SNU
+      p->mask = 0;
+#endif
       p->kstack = KSTACK((int) (p - proc));
   }
 }
@@ -175,6 +178,7 @@ freeproc(struct proc *p)
 #ifdef SNU
   p->lasthart = -1;
   p->migcount = 0;
+  p->mask = 0;
   p->schedmask = 0;
 #endif
 }

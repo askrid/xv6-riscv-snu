@@ -108,6 +108,7 @@ struct proc {
   // PA3: DO NOT TOUCH---------
 #ifdef SNU
   int lasthart;                // last hart on which this process ran
+  int mask;                    // bitmask of harts that are allowed to run this process
   int schedmask;               // bitmask of harts that have executed this process
   int migcount;                // migration count
 #endif
