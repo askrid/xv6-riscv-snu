@@ -64,7 +64,18 @@ usertrap(void)
   
   // save user program counter.
   p->trapframe->epc = r_sepc();
-  
+
+#ifdef SNU
+  int prev_h = cpuid();
+  if (p->lasthart == -1) {
+    p->lasthart = prev_h;
+  }
+  else if (p->lasthart != prev_h) {
+    printf("p->lasthart and cpuid() does not matched : %d, %d\n", p->lasthart, prev_h);
+    panic("kerneltrap");
+  }
+#endif
+
   if(r_scause() == 8){
     // system call
 
