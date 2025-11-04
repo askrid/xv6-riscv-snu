@@ -116,18 +116,56 @@ sys_time(void)
 uint64
 sys_pin(void)
 {
-  // PA3: FILL HERE
+  int mask;
+  struct proc *p = myproc();
+  
+  argint(0, &mask);
+  
+  acquire(&p->lock);
+  
+  // Query mode
+  if(mask == -1) {
+    int current_mask = p->mask;
+    release(&p->lock);
+    return current_mask;
+  }
+  
+  // Unpin mode
+  if(mask == 0) {
+    p->mask = 0;
+    release(&p->lock);
+    return 0;
+  }
+  
+  // Set mode
+  if(mask > 0) {
+    int valid_mask = mask;
+    for(int i = nharts; i < NCPU; i++) {
+      valid_mask &= ~(1 << i);
+    }
+    if(valid_mask == 0) {
+      release(&p->lock);
+      return -1;
+    }
 
+    p->mask = valid_mask;
+    
+    // Yield if current hart is no longer permitted.
+    int current_hart = cpuid();
+    if((p->mask & (1 << current_hart)) == 0) {
+      p->state = RUNNABLE;
+#ifdef LOG
+      PRINTLOG_END;
+#endif
+      sched();
+    }
 
-
-
-
-
-
-
-
-
-
-  return 0;
+    release(&p->lock);
+    return 0;
+  }
+  
+  // Invalid mask (negative but not -1)
+  release(&p->lock);
+  return -1;
 }
 #endif

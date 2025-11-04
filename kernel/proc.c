@@ -302,6 +302,11 @@ kfork(void)
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
+#ifdef SNU
+  // Copy hart affinity mask
+  np->mask = p->mask;
+#endif
+
   pid = np->pid;
 
   release(&np->lock);
@@ -457,6 +462,14 @@ scheduler(void)
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
       if(p->state == RUNNABLE) {
+#ifdef SNU
+        // Check CPU affinity: if mask is set, process must be allowed on this hart
+        int current_hart = cpuid();
+        if(p->mask != 0 && (p->mask & (1 << current_hart)) == 0) {
+          release(&p->lock);
+          continue;
+        }
+#endif
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
