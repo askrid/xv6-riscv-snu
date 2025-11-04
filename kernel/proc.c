@@ -12,6 +12,10 @@ struct proc proc[NPROC];
 
 struct proc *initproc;
 
+#ifdef SNU
+struct runqueue runqueues[NCPU];
+#endif
+
 int nextpid = 1;
 struct spinlock pid_lock;
 
@@ -59,6 +63,14 @@ procinit(void)
 #endif
       p->kstack = KSTACK((int) (p - proc));
   }
+#ifdef SNU
+  for(int h = 0; h < NCPU; h++) {
+    initlock(&runqueues[h].lock, "runqueue");
+    for(int i = 0; i < QPROC; i++) {
+      runqueues[h].procs[i] = 0;
+    }
+  }
+#endif
 }
 
 // Must be called with interrupts disabled,
@@ -242,7 +254,9 @@ userinit(void)
 #ifdef LOG
   PRINTLOG_START;
 #endif
-
+#ifdef SNU
+  rqpush(p);
+#endif
   release(&p->lock);
 }
 
@@ -302,11 +316,6 @@ kfork(void)
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
-#ifdef SNU
-  // Copy hart affinity mask
-  np->mask = p->mask;
-#endif
-
   pid = np->pid;
 
   release(&np->lock);
@@ -317,6 +326,14 @@ kfork(void)
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+#ifdef SNU
+  np->mask = p->mask;
+  if (rqpush(np) < 0) {
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+#endif
   release(&np->lock);
 
   return pid;
@@ -373,6 +390,9 @@ kexit(int status)
   acquire(&p->lock);
 
   p->xstate = status;
+#ifdef SNU
+  rqpop(p);  // Remove from queue when exiting
+#endif
   p->state = ZOMBIE;
 
 #ifdef LOG
@@ -448,6 +468,11 @@ scheduler(void)
   struct proc *p;
   struct cpu *c = mycpu();
 
+#ifdef SNU
+  int hart = cpuid();
+  struct runqueue *rq = &runqueues[hart];
+#endif
+
   c->proc = 0;
   for(;;){
     // The most recent process to run may have had interrupts
@@ -458,18 +483,38 @@ scheduler(void)
     intr_on();
     intr_off();
 
+#ifdef SNU
+    int found = 0;
+
+    // TODO: Need to check if rq->lock should be acquired.
+    for(int i = 0; i < QPROC; i++) {
+      p = rq->procs[i];
+      if(p == 0) continue;
+      // TODO: Do we need to check affinity here? If we keep hart ID in proc, we can check after acquiring p->lock.
+      // This may help optimization by preventing unnecessary hart migration.
+      // Or if we use rq->lock such check is not needed.
+      // DEADLOCK solution point #1.
+      acquire(&p->lock);
+      if(p->state == RUNNABLE) {
+        p->state = RUNNING;
+        c->proc = p;
+#ifdef LOG
+        PRINTLOG_START;
+#endif
+        swtch(&c->context, &p->context);
+        c->proc = 0;
+        found = 1;
+      }
+      release(&p->lock);
+    }
+    if(found == 0) {
+      asm volatile("wfi");
+    }
+#else
     int found = 0;
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
       if(p->state == RUNNABLE) {
-#ifdef SNU
-        // Check CPU affinity: if mask is set, process must be allowed on this hart
-        int current_hart = cpuid();
-        if(p->mask != 0 && (p->mask & (1 << current_hart)) == 0) {
-          release(&p->lock);
-          continue;
-        }
-#endif
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
@@ -491,8 +536,68 @@ scheduler(void)
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
     }
+#endif
   }
 }
+
+#ifdef SNU
+// Returns 0 on success, -1 if all allowed queues are full.
+
+// Caller must hold p->lock.
+// TODO: Optimize when selecting the hart to push to.
+int
+rqpush(struct proc *p)
+{
+  int mask = p->mask;
+  if(mask == 0) {
+    for(int h = 0; h < nharts; h++) {
+      acquire(&runqueues[h].lock);
+      for(int i = 0; i < QPROC; i++) {
+        if(runqueues[h].procs[i] == 0) {
+          runqueues[h].procs[i] = p;
+          release(&runqueues[h].lock);
+          return 0;
+        }
+      }
+      release(&runqueues[h].lock);
+    }
+  } else {
+    for(int h = 0; h < nharts; h++) {
+      if(mask & (1 << h)) {
+        acquire(&runqueues[h].lock);
+        for(int i = 0; i < QPROC; i++) {
+          if(runqueues[h].procs[i] == 0) {
+            runqueues[h].procs[i] = p;
+            release(&runqueues[h].lock);
+            return 0;
+          }
+        }
+        release(&runqueues[h].lock);
+      }
+    }
+  }
+  return -1;
+}
+
+// Returns the hart ID from which it was removed, or -1 if not found.
+// Caller must hold p->lock.
+int
+rqpop(struct proc *p)
+{
+  for(int h = 0; h < nharts; h++) {
+    acquire(&runqueues[h].lock);
+    for(int i = 0; i < QPROC; i++) {
+      if(runqueues[h].procs[i] == p) {
+        runqueues[h].procs[i] = 0;
+        release(&runqueues[h].lock);
+        return h;
+      }
+    }
+    release(&runqueues[h].lock);
+  }
+  return -1;
+}
+#endif
 
 // Switch to scheduler.  Must hold only p->lock
 // and have changed proc->state. Saves and restores
@@ -591,6 +696,9 @@ sleep(void *chan, struct spinlock *lk)
 
   // Go to sleep.
   p->chan = chan;
+#ifdef SNU
+  rqpop(p);  // Remove from queue when going to sleep
+#endif
   p->state = SLEEPING;
 #ifdef LOG
   PRINTLOG_END;
@@ -618,6 +726,9 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+#ifdef SNU
+        rqpush(p);  // Enqueue awakened process
+#endif
       }
       release(&p->lock);
     }
@@ -639,6 +750,9 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
+#ifdef SNU
+        rqpush(p);  // Enqueue if waking from sleep
+#endif
       }
       release(&p->lock);
       return 0;

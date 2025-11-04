@@ -117,6 +117,14 @@ struct proc {
 #ifdef SNU
 extern int nharts;
 
+// Per-hart run queue
+struct runqueue {
+  struct spinlock lock;
+  struct proc *procs[QPROC];
+};
+extern int rqpush(struct proc*);
+extern int rqpop(struct proc*);
+
 #ifdef LOG
 #define PRINTLOG_START      printf("%ld %d starts on %d\n", r_time(), p->pid, (int) r_tp())
 #define PRINTLOG_END        printf("%ld %d ends on %d\n", r_time(), p->pid, (int) r_tp())

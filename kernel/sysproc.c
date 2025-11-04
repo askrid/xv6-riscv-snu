@@ -121,13 +121,13 @@ sys_pin(void)
   
   argint(0, &mask);
   
-  acquire(&p->lock);
+  acquire(&p->lock); // It is assured that p->state is RUNNING.
   
   // Query mode
   if(mask == -1) {
-    int current_mask = p->mask;
+    int curmask = p->mask;
     release(&p->lock);
-    return current_mask;
+    return curmask;
   }
   
   // Unpin mode
@@ -151,8 +151,12 @@ sys_pin(void)
     p->mask = valid_mask;
     
     // Yield if current hart is no longer permitted.
-    int current_hart = cpuid();
-    if((p->mask & (1 << current_hart)) == 0) {
+    int hart = cpuid();
+    if((p->mask & (1 << hart)) == 0) {
+      rqpop(p);
+      if (rqpush(p) < 0) {
+        panic("sys_pin: queues are full");
+      }
       p->state = RUNNABLE;
 #ifdef LOG
       PRINTLOG_END;
