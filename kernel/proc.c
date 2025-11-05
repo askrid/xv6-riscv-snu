@@ -14,6 +14,8 @@ struct proc *initproc;
 
 #ifdef SNU
 struct runqueue runqueues[NCPU];
+static int rqenq(struct proc*, int);
+static int rqdeq(struct proc*, int);
 #endif
 
 int nextpid = 1;
@@ -491,10 +493,7 @@ scheduler(void)
     for(int i = 0; i < QPROC; i++) {
       p = rq->procs[i];
       if(p == 0) continue;
-      // TODO: Do we need to check affinity here? If we keep hart ID in proc, we can check after acquiring p->lock.
-      // This may help optimization by preventing unnecessary hart migration.
-      // Or if we use rq->lock such check is not needed.
-      // DEADLOCK solution point #1.
+      // TODO: Consider using lock here.
       acquire(&p->lock);
       if(p->state == RUNNABLE) {
         p->state = RUNNING;
@@ -509,7 +508,47 @@ scheduler(void)
       release(&p->lock);
     }
     if(found == 0) {
-      asm volatile("wfi");
+      int stolen = 0;
+      
+      for(int offset = 1; offset < nharts; offset++) {
+        int victim = (hart + offset) % nharts;
+        if(runqueues[victim].cnt < 2) { // Optimistic read of cnt
+          continue;
+        }
+        
+        int lock1 = (hart < victim) ? hart : victim;
+        int lock2 = (hart < victim) ? victim : hart;
+        acquire(&runqueues[lock1].lock); acquire(&runqueues[lock2].lock);
+
+        // Situation may change while locks are free.
+        if(runqueues[victim].cnt < 2 || runqueues[victim].cnt <= runqueues[hart].cnt) {
+          release(&runqueues[lock2].lock); release(&runqueues[lock1].lock);
+          break;
+        }
+        
+        for(int i = 0; i < QPROC; i++) {
+          struct proc *tgproc = runqueues[victim].procs[i];
+          if(tgproc == 0) continue;
+          acquire(&tgproc->lock);
+          if(((tgproc->mask != 0) && (tgproc->mask & (1 << hart)) == 0)
+            || (tgproc->state != RUNNABLE)) {
+            release(&tgproc->lock);
+            continue;
+          }
+          // Must able to migrate since conditions checked after acquiring locks
+          rqdeq(tgproc, victim); rqenq(tgproc, hart);
+          release(&tgproc->lock);
+          stolen = 1;
+          break;
+        }
+        
+        release(&runqueues[lock2].lock); release(&runqueues[lock1].lock);
+        if(stolen) break;
+      }
+      
+      if(!stolen) {
+        asm volatile("wfi");
+      }
     }
 #else
     int found = 0;
@@ -542,6 +581,41 @@ scheduler(void)
 }
 
 #ifdef SNU
+// Caller must hold runqueues[hart].lock and p->lock.
+// Returns 0 on success, -1 if queue is full.
+static int
+rqenq(struct proc *p, int hart)
+{
+  if(runqueues[hart].cnt >= QPROC) {
+    return -1;  // Queue is full
+  }
+  
+  // Find empty slot
+  for(int i = 0; i < QPROC; i++) {
+    if(runqueues[hart].procs[i] == 0) {
+      runqueues[hart].procs[i] = p;
+      runqueues[hart].cnt++;
+      return 0;
+    }
+  }
+  return -1;  // No empty slot found (shouldn't happen if cnt < QPROC)
+}
+
+// Caller must hold runqueues[hart].lock and p->lock.
+// Returns 0 on success, -1 if process not found in this queue.
+static int
+rqdeq(struct proc *p, int hart)
+{
+  for(int i = 0; i < QPROC; i++) {
+    if(runqueues[hart].procs[i] == p) {
+      runqueues[hart].procs[i] = 0;
+      runqueues[hart].cnt--;
+      return 0;
+    }
+  }
+  return -1;  // Process not found in this queue
+}
+
 // Returns 0 on success, -1 if all allowed queues are full.
 // Caller must hold p->lock.
 int
@@ -572,13 +646,9 @@ rqpush(struct proc *p)
   }
 
   acquire(&runqueues[tghart].lock);
-  for(int i = 0; i < QPROC; i++) {
-    if(runqueues[tghart].procs[i] == 0) {
-      runqueues[tghart].procs[i] = p;
-      runqueues[tghart].cnt++;
-      release(&runqueues[tghart].lock);
-      return 0;
-    }
+  if(rqenq(p, tghart) == 0) {
+    release(&runqueues[tghart].lock);
+    return 0;
   }
   release(&runqueues[tghart].lock);
   
@@ -589,15 +659,9 @@ rqpush(struct proc *p)
   for(int h = 0; h < nharts; h++) {
     if(mask & (1 << h)) {
       acquire(&runqueues[h].lock);
-      if(runqueues[h].cnt < QPROC) {
-        for(int i = 0; i < QPROC; i++) {
-          if(runqueues[h].procs[i] == 0) {
-            runqueues[h].procs[i] = p;
-            runqueues[h].cnt++;
-            release(&runqueues[h].lock);
-            return 0;
-          }
-        }
+      if(rqenq(p, h) == 0) {
+        release(&runqueues[h].lock);
+        return 0;
       }
       release(&runqueues[h].lock);
     }
@@ -613,13 +677,9 @@ rqpop(struct proc *p)
 {
   for(int h = 0; h < nharts; h++) {
     acquire(&runqueues[h].lock);
-    for(int i = 0; i < QPROC; i++) {
-      if(runqueues[h].procs[i] == p) {
-        runqueues[h].procs[i] = 0;
-        runqueues[h].cnt--;
-        release(&runqueues[h].lock);
-        return h;
-      }
+    if(rqdeq(p, h) == 0) {
+      release(&runqueues[h].lock);
+      return h;
     }
     release(&runqueues[h].lock);
   }
