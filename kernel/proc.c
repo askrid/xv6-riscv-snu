@@ -13,9 +13,9 @@ struct proc proc[NPROC];
 struct proc *initproc;
 
 #ifdef SNU
-struct runqueue runqueues[NCPU];
-static int rqenq(struct proc*, int);
-static int rqdeq(struct proc*, int);
+struct runq runqs[NCPU];
+static int runqenq(struct proc*, int);
+static int runqdeq(struct proc*, int);
 #endif
 
 int nextpid = 1;
@@ -67,11 +67,11 @@ procinit(void)
   }
 #ifdef SNU
   for(int h = 0; h < NCPU; h++) {
-    initlock(&runqueues[h].lock, "runqueue");
+    initlock(&runqs[h].lock, "runqueue");
     for(int i = 0; i < QPROC; i++) {
-      runqueues[h].procs[i] = 0;
+      runqs[h].procs[i] = 0;
     }
-    runqueues[h].cnt = 0;
+    runqs[h].cnt = 0;
   }
 #endif
 }
@@ -258,7 +258,7 @@ userinit(void)
   PRINTLOG_START;
 #endif
 #ifdef SNU
-  rqpush(p);
+  runqalloc(p);
 #endif
   release(&p->lock);
 }
@@ -331,7 +331,7 @@ kfork(void)
   np->state = RUNNABLE;
 #ifdef SNU
   np->mask = p->mask;
-  if (rqpush(np) < 0) {
+  if (runqalloc(np) < 0) {
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -394,7 +394,7 @@ kexit(int status)
 
   p->xstate = status;
 #ifdef SNU
-  rqpop(p);  // Remove from queue when exiting
+  runqrm(p);
 #endif
   p->state = ZOMBIE;
 
@@ -473,7 +473,7 @@ scheduler(void)
 
 #ifdef SNU
   int hart = cpuid();
-  struct runqueue *rq = &runqueues[hart];
+  struct runq *rq = &runqs[hart];
 #endif
 
   c->proc = 0;
@@ -489,13 +489,11 @@ scheduler(void)
 #ifdef SNU
     int found = 0;
 
-    // TODO: Need to check if rq->lock should be acquired.
     for(int i = 0; i < QPROC; i++) {
       p = rq->procs[i];
       if(p == 0) continue;
-      // TODO: Consider using lock here.
       acquire(&p->lock);
-      if(p->state == RUNNABLE) {
+      if (p->state == RUNNABLE) {
         p->state = RUNNING;
         c->proc = p;
 #ifdef LOG
@@ -507,42 +505,49 @@ scheduler(void)
       }
       release(&p->lock);
     }
+
     if(found == 0) {
       int stolen = 0;
       
       for(int offset = 1; offset < nharts; offset++) {
-        int victim = (hart + offset) % nharts;
-        if(runqueues[victim].cnt < 2) { // Optimistic read of cnt
+        int srchart = (hart + offset) % nharts;
+        if(runqs[srchart].cnt < 2) {
           continue;
         }
         
-        int lock1 = (hart < victim) ? hart : victim;
-        int lock2 = (hart < victim) ? victim : hart;
-        acquire(&runqueues[lock1].lock); acquire(&runqueues[lock2].lock);
+        int lock1 = (hart < srchart) ? hart : srchart;
+        int lock2 = (hart < srchart) ? srchart : hart;
+        acquire(&runqs[lock1].lock);
+        acquire(&runqs[lock2].lock);
 
         // Situation may change while locks are free.
-        if(runqueues[victim].cnt < 2 || runqueues[victim].cnt <= runqueues[hart].cnt) {
-          release(&runqueues[lock2].lock); release(&runqueues[lock1].lock);
+        if(runqs[srchart].cnt < 2 || runqs[hart].cnt > 0) {
+          release(&runqs[lock2].lock);
+          release(&runqs[lock1].lock);
           break;
         }
         
         for(int i = 0; i < QPROC; i++) {
-          struct proc *tgproc = runqueues[victim].procs[i];
-          if(tgproc == 0) continue;
-          acquire(&tgproc->lock);
-          if(((tgproc->mask != 0) && (tgproc->mask & (1 << hart)) == 0)
-            || (tgproc->state != RUNNABLE)) {
-            release(&tgproc->lock);
+          struct proc *srcproc = runqs[srchart].procs[i];
+          // The idea to avoid deadlock is to ensure that `tgproc` doesn't conflict with the other processes
+          // that could be held in different orders. Such as when calling `runqalloc` or `runqrm`.
+          // Those processes are always RUNNING or not residing in any runqueue at this point.
+          // Note that the values below do not change while the runqueue is locked.
+          if(srcproc == 0 || srcproc->state != RUNNABLE) continue; 
+          acquire(&srcproc->lock);
+          if(srcproc->state != RUNNABLE || (srcproc->mask != 0 && (srcproc->mask & (1 << hart)) == 0)) {
+            release(&srcproc->lock);
             continue;
           }
-          // Must able to migrate since conditions checked after acquiring locks
-          rqdeq(tgproc, victim); rqenq(tgproc, hart);
-          release(&tgproc->lock);
+          // Must able to migrate since the conditions are checked while locks are held.
+          runqdeq(srcproc, srchart); runqenq(srcproc, hart);
+          release(&srcproc->lock);
           stolen = 1;
           break;
         }
         
-        release(&runqueues[lock2].lock); release(&runqueues[lock1].lock);
+        release(&runqs[lock2].lock);
+        release(&runqs[lock1].lock);
         if(stolen) break;
       }
       
@@ -584,17 +589,17 @@ scheduler(void)
 // Caller must hold runqueues[hart].lock and p->lock.
 // Returns 0 on success, -1 if queue is full.
 static int
-rqenq(struct proc *p, int hart)
+runqenq(struct proc *p, int hart)
 {
-  if(runqueues[hart].cnt >= QPROC) {
+  if(runqs[hart].cnt >= QPROC) {
     return -1;  // Queue is full
   }
   
   // Find empty slot
   for(int i = 0; i < QPROC; i++) {
-    if(runqueues[hart].procs[i] == 0) {
-      runqueues[hart].procs[i] = p;
-      runqueues[hart].cnt++;
+    if(runqs[hart].procs[i] == 0) {
+      runqs[hart].procs[i] = p;
+      runqs[hart].cnt++;
       return 0;
     }
   }
@@ -604,12 +609,12 @@ rqenq(struct proc *p, int hart)
 // Caller must hold runqueues[hart].lock and p->lock.
 // Returns 0 on success, -1 if process not found in this queue.
 static int
-rqdeq(struct proc *p, int hart)
+runqdeq(struct proc *p, int hart)
 {
   for(int i = 0; i < QPROC; i++) {
-    if(runqueues[hart].procs[i] == p) {
-      runqueues[hart].procs[i] = 0;
-      runqueues[hart].cnt--;
+    if(runqs[hart].procs[i] == p) {
+      runqs[hart].procs[i] = 0;
+      runqs[hart].cnt--;
       return 0;
     }
   }
@@ -619,7 +624,7 @@ rqdeq(struct proc *p, int hart)
 // Returns 0 on success, -1 if all allowed queues are full.
 // Caller must hold p->lock.
 int
-rqpush(struct proc *p)
+runqalloc(struct proc *p)
 {
   int mask = p->mask;
   if(mask == 0) {
@@ -630,7 +635,7 @@ rqpush(struct proc *p)
   int llcnt = QPROC + 1;
   for(int h = 0; h < nharts; h++) {
     if(mask & (1 << h)) {
-      int cnt = runqueues[h].cnt;
+      int cnt = runqs[h].cnt;
       if(cnt < llcnt) {
         tghart = h;
         llcnt = cnt;
@@ -639,31 +644,31 @@ rqpush(struct proc *p)
   }
 
   if(p->lasthart != -1 && (mask & (1 << p->lasthart))) {
-    int lasthartcnt = runqueues[p->lasthart].cnt;
+    int lasthartcnt = runqs[p->lasthart].cnt;
     if(lasthartcnt < QPROC && lasthartcnt - llcnt < 2) {
       tghart = p->lasthart;
     }
   }
 
-  acquire(&runqueues[tghart].lock);
-  if(rqenq(p, tghart) == 0) {
-    release(&runqueues[tghart].lock);
+  acquire(&runqs[tghart].lock);
+  if(runqenq(p, tghart) == 0) {
+    release(&runqs[tghart].lock);
     return 0;
   }
-  release(&runqueues[tghart].lock);
+  release(&runqs[tghart].lock);
   
   // TODO: Check the fallback log. If happens, use the snapshot approach that hold all the locks.
 #ifdef LOG
-  printf("rqpush: the optimistic target hart (%d)'s runqueue is full\n", tghart);
+  printf("runqalloc: the optimistic target hart (%d)'s runqueue is full\n", tghart);
 #endif
   for(int h = 0; h < nharts; h++) {
     if(mask & (1 << h)) {
-      acquire(&runqueues[h].lock);
-      if(rqenq(p, h) == 0) {
-        release(&runqueues[h].lock);
+      acquire(&runqs[h].lock);
+      if(runqenq(p, h) == 0) {
+        release(&runqs[h].lock);
         return 0;
       }
-      release(&runqueues[h].lock);
+      release(&runqs[h].lock);
     }
   }
   
@@ -673,15 +678,15 @@ rqpush(struct proc *p)
 // Returns the hart ID from which it was removed, or -1 if not found.
 // Caller must hold p->lock.
 int
-rqpop(struct proc *p)
+runqrm(struct proc *p)
 {
   for(int h = 0; h < nharts; h++) {
-    acquire(&runqueues[h].lock);
-    if(rqdeq(p, h) == 0) {
-      release(&runqueues[h].lock);
+    acquire(&runqs[h].lock);
+    if(runqdeq(p, h) == 0) {
+      release(&runqs[h].lock);
       return h;
     }
-    release(&runqueues[h].lock);
+    release(&runqs[h].lock);
   }
   return -1;
 }
@@ -785,7 +790,7 @@ sleep(void *chan, struct spinlock *lk)
   // Go to sleep.
   p->chan = chan;
 #ifdef SNU
-  rqpop(p);  // Remove from queue when going to sleep
+  runqrm(p);
 #endif
   p->state = SLEEPING;
 #ifdef LOG
@@ -815,7 +820,7 @@ wakeup(void *chan)
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
 #ifdef SNU
-        rqpush(p);  // Enqueue awakened process
+        runqalloc(p);
 #endif
       }
       release(&p->lock);
@@ -839,7 +844,7 @@ kkill(int pid)
         // Wake process from sleep().
         p->state = RUNNABLE;
 #ifdef SNU
-        rqpush(p);  // Enqueue if waking from sleep
+        runqalloc(p);
 #endif
       }
       release(&p->lock);

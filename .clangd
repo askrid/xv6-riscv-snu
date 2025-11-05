@@ -1,0 +1,15 @@
+CompileFlags:
+  Add:
+    - -I.
+    - -DSNU
+    - -Wall
+    - -Werror
+    - -O
+    - -fno-omit-frame-pointer
+    - -ggdb
+    - -gdwarf-2
+    - -mcmodel=medany
+    - -ffreestanding
+    - -fno-common
+    - -nostdlib
+

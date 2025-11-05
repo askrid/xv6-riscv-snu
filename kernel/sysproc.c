@@ -153,9 +153,10 @@ sys_pin(void)
     // Yield if current hart is no longer permitted.
     int hart = cpuid();
     if((p->mask & (1 << hart)) == 0) {
-      rqpop(p);
-      if (rqpush(p) < 0) {
-        panic("sys_pin: queues are full"); // Return error instead of panicking? -> Nowhere to return since the process is gone.
+      runqrm(p);
+      if (runqalloc(p) < 0) {
+        // Nowhere to return since the process is gone.
+        panic("sys_pin: queues are full");
       }
       p->state = RUNNABLE;
 #ifdef LOG

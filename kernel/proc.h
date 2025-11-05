@@ -118,13 +118,13 @@ struct proc {
 extern int nharts;
 
 // Per-hart run queue
-struct runqueue {
+struct runq {
   struct spinlock lock;
   struct proc *procs[QPROC];
   int cnt;  // Number of processes in queue
 };
-extern int rqpush(struct proc*);
-extern int rqpop(struct proc*);
+extern int runqalloc(struct proc*);
+extern int runqrm(struct proc*);
 
 #ifdef LOG
 #define PRINTLOG_START      printf("%ld %d starts on %d\n", r_time(), p->pid, (int) r_tp())
