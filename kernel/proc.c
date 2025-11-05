@@ -632,12 +632,32 @@ runqadd(struct proc *p)
   if(mask == 0) {
     mask = (1 << nharts) - 1;  // Normalize the mask.
   }
+  int lasthartallowed = p->lasthart != -1 && (mask & (1 << p->lasthart));
   
+  // Check lasthart if it is lighty loaded.
+  if(lasthartallowed && runqs[p->lasthart].cnt <= QPROC / 2) {
+    acquire(&runqs[p->lasthart].lock);
+    if(runqenq(p, p->lasthart) == 0) {
+      release(&runqs[p->lasthart].lock);
+      return 0;
+    }
+    release(&runqs[p->lasthart].lock);
+  }
+  
+  // Scan to find least-loaded, with early exit for good enough queues.
   int tghart = -1;
   int llcnt = QPROC + 1;
   for(int h = 0; h < nharts; h++) {
     if(mask & (1 << h)) {
       int cnt = runqs[h].cnt;
+      if(cnt <= QPROC / 4) {
+        acquire(&runqs[h].lock);
+        if(runqenq(p, h) == 0) {
+          release(&runqs[h].lock);
+          return 0;
+        }
+        release(&runqs[h].lock);
+      }
       if(cnt < llcnt) {
         tghart = h;
         llcnt = cnt;
@@ -645,21 +665,23 @@ runqadd(struct proc *p)
     }
   }
 
-  if(p->lasthart != -1 && (mask & (1 << p->lasthart))) {
+  if(lasthartallowed) {
     int lasthartcnt = runqs[p->lasthart].cnt;
     if(lasthartcnt < QPROC && lasthartcnt - llcnt < 2) {
       tghart = p->lasthart;
     }
   }
 
-  acquire(&runqs[tghart].lock);
-  if(runqenq(p, tghart) == 0) {
+  if(tghart >= 0) {
+    acquire(&runqs[tghart].lock);
+    if(runqenq(p, tghart) == 0) {
+      release(&runqs[tghart].lock);
+      return 0;
+    }
     release(&runqs[tghart].lock);
-    return 0;
   }
-  release(&runqs[tghart].lock);
   
-  // TODO: Check the fallback log. If happens, use the snapshot approach that hold all the locks.
+  // Fallback that scans all harts.
 #ifdef LOG
   printf("runqadd: the optimistic target hart (%d)'s runqueue is full\n", tghart);
 #endif
