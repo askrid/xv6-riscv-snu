@@ -155,7 +155,7 @@ sys_pin(void)
     if((p->mask & (1 << hart)) == 0) {
       rqpop(p);
       if (rqpush(p) < 0) {
-        panic("sys_pin: queues are full");
+        panic("sys_pin: queues are full"); // Return error instead of panicking? -> Nowhere to return since the process is gone.
       }
       p->state = RUNNABLE;
 #ifdef LOG

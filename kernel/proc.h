@@ -121,6 +121,7 @@ extern int nharts;
 struct runqueue {
   struct spinlock lock;
   struct proc *procs[QPROC];
+  int cnt;  // Number of processes in queue
 };
 extern int rqpush(struct proc*);
 extern int rqpop(struct proc*);

@@ -69,6 +69,7 @@ procinit(void)
     for(int i = 0; i < QPROC; i++) {
       runqueues[h].procs[i] = 0;
     }
+    runqueues[h].cnt = 0;
   }
 #endif
 }
@@ -542,40 +543,66 @@ scheduler(void)
 
 #ifdef SNU
 // Returns 0 on success, -1 if all allowed queues are full.
-
 // Caller must hold p->lock.
-// TODO: Optimize when selecting the hart to push to.
 int
 rqpush(struct proc *p)
 {
   int mask = p->mask;
   if(mask == 0) {
-    for(int h = 0; h < nharts; h++) {
-      acquire(&runqueues[h].lock);
-      for(int i = 0; i < QPROC; i++) {
-        if(runqueues[h].procs[i] == 0) {
-          runqueues[h].procs[i] = p;
-          release(&runqueues[h].lock);
-          return 0;
-        }
+    mask = (1 << nharts) - 1;  // Normalize the mask.
+  }
+  
+  int tghart = -1;
+  int llcnt = QPROC + 1;
+  for(int h = 0; h < nharts; h++) {
+    if(mask & (1 << h)) {
+      int cnt = runqueues[h].cnt;
+      if(cnt < llcnt) {
+        tghart = h;
+        llcnt = cnt;
       }
-      release(&runqueues[h].lock);
     }
-  } else {
-    for(int h = 0; h < nharts; h++) {
-      if(mask & (1 << h)) {
-        acquire(&runqueues[h].lock);
+  }
+
+  if(p->lasthart != -1 && (mask & (1 << p->lasthart))) {
+    int lasthartcnt = runqueues[p->lasthart].cnt;
+    if(lasthartcnt < QPROC && lasthartcnt - llcnt < 2) {
+      tghart = p->lasthart;
+    }
+  }
+
+  acquire(&runqueues[tghart].lock);
+  for(int i = 0; i < QPROC; i++) {
+    if(runqueues[tghart].procs[i] == 0) {
+      runqueues[tghart].procs[i] = p;
+      runqueues[tghart].cnt++;
+      release(&runqueues[tghart].lock);
+      return 0;
+    }
+  }
+  release(&runqueues[tghart].lock);
+  
+  // TODO: Check the fallback log. If happens, use the snapshot approach that hold all the locks.
+#ifdef LOG
+  printf("rqpush: the optimistic target hart (%d)'s runqueue is full\n", tghart);
+#endif
+  for(int h = 0; h < nharts; h++) {
+    if(mask & (1 << h)) {
+      acquire(&runqueues[h].lock);
+      if(runqueues[h].cnt < QPROC) {
         for(int i = 0; i < QPROC; i++) {
           if(runqueues[h].procs[i] == 0) {
             runqueues[h].procs[i] = p;
+            runqueues[h].cnt++;
             release(&runqueues[h].lock);
             return 0;
           }
         }
-        release(&runqueues[h].lock);
       }
+      release(&runqueues[h].lock);
     }
   }
+  
   return -1;
 }
 
@@ -589,6 +616,7 @@ rqpop(struct proc *p)
     for(int i = 0; i < QPROC; i++) {
       if(runqueues[h].procs[i] == p) {
         runqueues[h].procs[i] = 0;
+        runqueues[h].cnt--;
         release(&runqueues[h].lock);
         return h;
       }
