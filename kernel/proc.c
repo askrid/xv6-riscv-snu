@@ -144,6 +144,7 @@ found:
   p->state = USED;
 #ifdef SNU
   p->lasthart = -1;
+  p->runhart = -1;
 #endif
 
   // Allocate a trapframe page.
@@ -258,7 +259,7 @@ userinit(void)
   PRINTLOG_START;
 #endif
 #ifdef SNU
-  runqalloc(p);
+  runqadd(p);
 #endif
   release(&p->lock);
 }
@@ -331,7 +332,7 @@ kfork(void)
   np->state = RUNNABLE;
 #ifdef SNU
   np->mask = p->mask;
-  if (runqalloc(np) < 0) {
+  if (runqadd(np) < 0) {
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -493,7 +494,7 @@ scheduler(void)
       p = rq->procs[i];
       if(p == 0) continue;
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE && p->runhart == hart) {
         p->state = RUNNING;
         c->proc = p;
 #ifdef LOG
@@ -530,7 +531,7 @@ scheduler(void)
         for(int i = 0; i < QPROC; i++) {
           struct proc *srcproc = runqs[srchart].procs[i];
           // The idea to avoid deadlock is to ensure that `tgproc` doesn't conflict with the other processes
-          // that could be held in different orders. Such as when calling `runqalloc` or `runqrm`.
+          // that could be held in different orders. Such as when calling `runqadd` or `runqrm`.
           // Those processes are always RUNNING or not residing in any runqueue at this point.
           // Note that the values below do not change while the runqueue is locked.
           if(srcproc == 0 || srcproc->state != RUNNABLE) continue; 
@@ -592,18 +593,18 @@ static int
 runqenq(struct proc *p, int hart)
 {
   if(runqs[hart].cnt >= QPROC) {
-    return -1;  // Queue is full
+    return -1;
   }
   
-  // Find empty slot
   for(int i = 0; i < QPROC; i++) {
     if(runqs[hart].procs[i] == 0) {
       runqs[hart].procs[i] = p;
       runqs[hart].cnt++;
+      p->runhart = hart;
       return 0;
     }
   }
-  return -1;  // No empty slot found (shouldn't happen if cnt < QPROC)
+  return -1;  // Impossible
 }
 
 // Caller must hold runqueues[hart].lock and p->lock.
@@ -615,16 +616,17 @@ runqdeq(struct proc *p, int hart)
     if(runqs[hart].procs[i] == p) {
       runqs[hart].procs[i] = 0;
       runqs[hart].cnt--;
+      p->runhart = -1;
       return 0;
     }
   }
-  return -1;  // Process not found in this queue
+  return -1;
 }
 
 // Returns 0 on success, -1 if all allowed queues are full.
 // Caller must hold p->lock.
 int
-runqalloc(struct proc *p)
+runqadd(struct proc *p)
 {
   int mask = p->mask;
   if(mask == 0) {
@@ -659,7 +661,7 @@ runqalloc(struct proc *p)
   
   // TODO: Check the fallback log. If happens, use the snapshot approach that hold all the locks.
 #ifdef LOG
-  printf("runqalloc: the optimistic target hart (%d)'s runqueue is full\n", tghart);
+  printf("runqadd: the optimistic target hart (%d)'s runqueue is full\n", tghart);
 #endif
   for(int h = 0; h < nharts; h++) {
     if(mask & (1 << h)) {
@@ -680,7 +682,8 @@ runqalloc(struct proc *p)
 int
 runqrm(struct proc *p)
 {
-  for(int h = 0; h < nharts; h++) {
+  int h = p->runhart;
+  if(0 <= h && h < nharts) {
     acquire(&runqs[h].lock);
     if(runqdeq(p, h) == 0) {
       release(&runqs[h].lock);
@@ -820,7 +823,7 @@ wakeup(void *chan)
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
 #ifdef SNU
-        runqalloc(p);
+        runqadd(p);
 #endif
       }
       release(&p->lock);
@@ -844,7 +847,7 @@ kkill(int pid)
         // Wake process from sleep().
         p->state = RUNNABLE;
 #ifdef SNU
-        runqalloc(p);
+        runqadd(p);
 #endif
       }
       release(&p->lock);

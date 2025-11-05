@@ -154,7 +154,7 @@ sys_pin(void)
     int hart = cpuid();
     if((p->mask & (1 << hart)) == 0) {
       runqrm(p);
-      if (runqalloc(p) < 0) {
+      if (runqadd(p) < 0) {
         // Nowhere to return since the process is gone.
         panic("sys_pin: queues are full");
       }
