@@ -69,9 +69,9 @@ procinit(void)
   for(int h = 0; h < NCPU; h++) {
     initlock(&runqs[h].lock, "runqueue");
     for(int i = 0; i < QPROC; i++) {
-      runqs[h].procs[i] = 0;
+      runqs[h].proc[i] = 0;
     }
-    runqs[h].cnt = 0;
+    runqs[h].proclen = 0;
   }
 #endif
 }
@@ -491,7 +491,7 @@ scheduler(void)
     int found = 0;
 
     for(int i = 0; i < QPROC; i++) {
-      p = rq->procs[i];
+      p = rq->proc[i];
       if(p == 0) continue;
       acquire(&p->lock);
       if (p->state == RUNNABLE && p->runhart == hart) {
@@ -511,38 +511,34 @@ scheduler(void)
       int stolen = 0;
       
       for(int offset = 1; offset < nharts; offset++) {
-        int srchart = (hart + offset) % nharts;
-        if(runqs[srchart].cnt < 2) {
+        int victimhart = (hart + offset) % nharts;
+        if(runqs[victimhart].proclen < 2) {
           continue;
         }
         
-        int lock1 = (hart < srchart) ? hart : srchart;
-        int lock2 = (hart < srchart) ? srchart : hart;
+        int lock1 = (hart < victimhart) ? hart : victimhart;
+        int lock2 = (hart < victimhart) ? victimhart : hart;
         acquire(&runqs[lock1].lock);
         acquire(&runqs[lock2].lock);
 
         // Situation may change while locks are free.
-        if(runqs[srchart].cnt < 2 || runqs[hart].cnt > 0) {
+        if(runqs[victimhart].proclen < 2 || runqs[hart].proclen > 0) {
           release(&runqs[lock2].lock);
           release(&runqs[lock1].lock);
           break;
         }
         
         for(int i = 0; i < QPROC; i++) {
-          struct proc *srcproc = runqs[srchart].procs[i];
-          // The idea to avoid deadlock is to ensure that `tgproc` doesn't conflict with the other processes
-          // that could be held in different orders. Such as when calling `runqadd` or `runqrm`.
-          // Those processes are always RUNNING or not residing in any runqueue at this point.
-          // Note that the values below do not change while the runqueue is locked.
-          if(srcproc == 0 || srcproc->state != RUNNABLE) continue; 
-          acquire(&srcproc->lock);
-          if(srcproc->state != RUNNABLE || (srcproc->mask != 0 && (srcproc->mask & (1 << hart)) == 0)) {
-            release(&srcproc->lock);
+          struct proc *p = runqs[victimhart].proc[i];
+          if(p == 0 || p->state != RUNNABLE) continue; 
+          acquire(&p->lock);
+          if(p->state != RUNNABLE || !checkaff(p->mask, hart)) {
+            release(&p->lock);
             continue;
           }
           // Must able to migrate since the conditions are checked while locks are held.
-          runqdeq(srcproc, srchart); runqenq(srcproc, hart);
-          release(&srcproc->lock);
+          runqdeq(p, victimhart); runqenq(p, hart);
+          release(&p->lock);
           stolen = 1;
           break;
         }
@@ -592,14 +588,14 @@ scheduler(void)
 static int
 runqenq(struct proc *p, int hart)
 {
-  if(runqs[hart].cnt >= QPROC) {
+  if(runqs[hart].proclen >= QPROC) {
     return -1;
   }
   
   for(int i = 0; i < QPROC; i++) {
-    if(runqs[hart].procs[i] == 0) {
-      runqs[hart].procs[i] = p;
-      runqs[hart].cnt++;
+    if(runqs[hart].proc[i] == 0) {
+      runqs[hart].proc[i] = p;
+      runqs[hart].proclen++;
       p->runhart = hart;
       return 0;
     }
@@ -613,9 +609,9 @@ static int
 runqdeq(struct proc *p, int hart)
 {
   for(int i = 0; i < QPROC; i++) {
-    if(runqs[hart].procs[i] == p) {
-      runqs[hart].procs[i] = 0;
-      runqs[hart].cnt--;
+    if(runqs[hart].proc[i] == p) {
+      runqs[hart].proc[i] = 0;
+      runqs[hart].proclen--;
       p->runhart = -1;
       return 0;
     }
@@ -628,14 +624,10 @@ runqdeq(struct proc *p, int hart)
 int
 runqadd(struct proc *p)
 {
-  int mask = p->mask;
-  if(mask == 0) {
-    mask = (1 << nharts) - 1;  // Normalize the mask.
-  }
-  int lasthartallowed = p->lasthart != -1 && (mask & (1 << p->lasthart));
+  int lasthartena = p->lasthart != -1 && checkaff(p->mask, p->lasthart);
   
   // Check lasthart if it is lighty loaded.
-  if(lasthartallowed && runqs[p->lasthart].cnt <= QPROC / 2) {
+  if(lasthartena && runqs[p->lasthart].proclen <= QPROC / 2) {
     acquire(&runqs[p->lasthart].lock);
     if(runqenq(p, p->lasthart) == 0) {
       release(&runqs[p->lasthart].lock);
@@ -648,8 +640,8 @@ runqadd(struct proc *p)
   int tghart = -1;
   int llcnt = QPROC + 1;
   for(int h = 0; h < nharts; h++) {
-    if(mask & (1 << h)) {
-      int cnt = runqs[h].cnt;
+    if(checkaff(p->mask, h)) {
+      int cnt = runqs[h].proclen;
       if(cnt <= QPROC / 4) {
         acquire(&runqs[h].lock);
         if(runqenq(p, h) == 0) {
@@ -665,8 +657,8 @@ runqadd(struct proc *p)
     }
   }
 
-  if(lasthartallowed) {
-    int lasthartcnt = runqs[p->lasthart].cnt;
+  if(lasthartena) {
+    int lasthartcnt = runqs[p->lasthart].proclen;
     if(lasthartcnt < QPROC && lasthartcnt - llcnt < 2) {
       tghart = p->lasthart;
     }
@@ -686,7 +678,7 @@ runqadd(struct proc *p)
   printf("runqadd: the optimistic target hart (%d)'s runqueue is full\n", tghart);
 #endif
   for(int h = 0; h < nharts; h++) {
-    if(mask & (1 << h)) {
+    if(checkaff(p->mask, h)) {
       acquire(&runqs[h].lock);
       if(runqenq(p, h) == 0) {
         release(&runqs[h].lock);
@@ -714,6 +706,13 @@ runqrm(struct proc *p)
     release(&runqs[h].lock);
   }
   return -1;
+}
+
+// Returns 1 if the hart is allowed to run the process, 0 otherwise.
+int
+checkaff(int mask, int hart)
+{
+  return mask == 0 || (mask & (1 << hart)) != 0;
 }
 #endif
 

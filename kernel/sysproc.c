@@ -139,20 +139,18 @@ sys_pin(void)
   
   // Set mode
   if(mask > 0) {
-    int valid_mask = mask;
+    int normalized = mask;
     for(int i = nharts; i < NCPU; i++) {
-      valid_mask &= ~(1 << i);
+      normalized &= ~(1 << i);
     }
-    if(valid_mask == 0) {
+    if(normalized == 0) {
       release(&p->lock);
       return -1;
     }
-
-    p->mask = valid_mask;
+    p->mask = normalized;
     
     // Yield if current hart is no longer permitted.
-    int hart = cpuid();
-    if((p->mask & (1 << hart)) == 0) {
+    if(!checkaff(p->mask, cpuid())) {
       runqrm(p);
       if (runqadd(p) < 0) {
         // Nowhere to return since the process is gone.
@@ -164,12 +162,10 @@ sys_pin(void)
 #endif
       sched();
     }
-
     release(&p->lock);
     return 0;
   }
   
-  // Invalid mask (negative but not -1)
   release(&p->lock);
   return -1;
 }

@@ -114,7 +114,7 @@ struct proc {
 #endif
 
 #ifdef SNU
-  int runhart;                  // current hart on which this process is running
+  int runhart;                  // current hart on which this process is running/runnable
 #endif
 };
 
@@ -124,11 +124,12 @@ extern int nharts;
 // Per-hart run queue
 struct runq {
   struct spinlock lock;
-  struct proc *procs[QPROC];
-  int cnt;  // Number of processes in queue
+  struct proc *proc[QPROC];
+  int proclen;
 };
 extern int runqadd(struct proc*);
 extern int runqrm(struct proc*);
+extern int checkaff(int mask, int hart);
 
 #ifdef LOG
 #define PRINTLOG_START      printf("%ld %d starts on %d\n", r_time(), p->pid, (int) r_tp())
