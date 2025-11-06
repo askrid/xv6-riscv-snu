@@ -30,28 +30,27 @@ int
 main(int argc, char *argv[])
 {
   uint64 begin, end;
-  int span[] = {1, 2, 1, 4, 5, 3, 3, 2};
+  // Imbalanced workload: varying workloads to test load balancing
+  int workloads[] = {10, 10, 10, 10, 1, 1, 1, 1, 5, 5, 5, 5, 2, 2, 2, 2};
 
-  pin(3);
+  pin(0);  // Unpinned - allow load balancing
   pause(1);
   begin = time();
-  for (int i = 0; i < sizeof(span)/sizeof(int); i++)
+  for (int i = 0; i < sizeof(workloads)/sizeof(int); i++)
   {
     if (fork() == 0)
     {
-      pin(11);
-      busyloop(span[i]);
+      pin(0);  // Unpinned - allow load balancing
+      busyloop(workloads[i]);
       exit(0);
     }
   }
 
-  for (int i = 0; i < sizeof(span)/sizeof(int); i++)
+  for (int i = 0; i < sizeof(workloads)/sizeof(int); i++)
     wait(0);
 
   end = time();
   printf("done\n");
-#ifndef LOG
   printf("elapsed time: %lu (%lu - %lu)\n", end-begin, begin, end);
-#endif
   exit(end-begin);
 }
