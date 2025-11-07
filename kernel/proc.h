@@ -112,10 +112,6 @@ struct proc {
   int schedmask;               // bitmask of harts that have executed this process
   int migcount;                // migration count
 #endif
-
-#ifdef SNU
-  int runhart;                  // current hart on which this process is running/runnable
-#endif
 };
 
 #ifdef SNU
@@ -124,11 +120,11 @@ extern int nharts;
 // Per-hart run queue
 struct runq {
   struct spinlock lock;
-  struct proc *proc[QPROC];
-  int proclen;
+  struct proc *slots[QPROC];
+  int head;
+  int tail;
+  int count;
 };
-extern int runqadd(struct proc*);
-extern int runqrm(struct proc*);
 extern int checkaff(int mask, int hart);
 
 #ifdef LOG

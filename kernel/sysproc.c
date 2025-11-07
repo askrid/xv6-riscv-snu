@@ -152,8 +152,6 @@ sys_pin(void)
     // This hart is no longer allowed so migrate.
     if(!checkaff(p->mask, cpuid())) {
       p->state = RUNNABLE;
-      if (runqrm(p) < 0 || runqadd(p) < 0)
-        panic("sys_pin: failed to migrate process");
 #ifdef LOG
       PRINTLOG_END;
 #endif
