@@ -149,14 +149,11 @@ sys_pin(void)
     }
     p->mask = normalized;
     
-    // Yield if current hart is no longer permitted.
+    // This hart is no longer allowed so migrate.
     if(!checkaff(p->mask, cpuid())) {
-      runqrm(p);
-      if (runqadd(p) < 0) {
-        // Nowhere to return since the process is gone.
-        panic("sys_pin: queues are full");
-      }
       p->state = RUNNABLE;
+      if (runqrm(p) < 0 || runqadd(p) < 0)
+        panic("sys_pin: failed to migrate process");
 #ifdef LOG
       PRINTLOG_END;
 #endif

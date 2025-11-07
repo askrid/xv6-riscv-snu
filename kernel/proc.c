@@ -259,7 +259,8 @@ userinit(void)
   PRINTLOG_START;
 #endif
 #ifdef SNU
-  runqadd(p);
+  if(runqadd(p) < 0)
+    panic("userinit: failed to add process to runqueue");
 #endif
   release(&p->lock);
 }
@@ -491,8 +492,7 @@ scheduler(void)
     int found = 0;
 
     for(int i = 0; i < QPROC; i++) {
-      p = rq->proc[i];
-      if(p == 0) continue;
+      if((p = rq->proc[i]) == 0) continue;
       acquire(&p->lock);
       if (p->state == RUNNABLE && p->runhart == hart) {
         p->state = RUNNING;
@@ -509,42 +509,37 @@ scheduler(void)
 
     if(found == 0) {
       int stolen = 0;
+      int victimhart = -1;
+      int lock1 = -1; int lock2 = -1;
       
       for(int offset = 1; offset < nharts; offset++) {
-        int victimhart = (hart + offset) % nharts;
-        if(runqs[victimhart].proclen < 2) {
-          continue;
-        }
+        if(runqs[hart].proclen > 0) break;
+        victimhart = (hart + offset) % nharts;
+        if(runqs[victimhart].proclen < 2) continue;
         
-        int lock1 = (hart < victimhart) ? hart : victimhart;
-        int lock2 = (hart < victimhart) ? victimhart : hart;
-        acquire(&runqs[lock1].lock);
-        acquire(&runqs[lock2].lock);
+        lock1 = (hart < victimhart) ? hart : victimhart;
+        lock2 = (hart < victimhart) ? victimhart : hart;
 
-        // Situation may change while locks are free.
-        if(runqs[victimhart].proclen < 2 || runqs[hart].proclen > 0) {
-          release(&runqs[lock2].lock);
-          release(&runqs[lock1].lock);
-          break;
-        }
-        
         for(int i = 0; i < QPROC; i++) {
           struct proc *p = runqs[victimhart].proc[i];
-          if(p == 0 || p->state != RUNNABLE) continue; 
+          if(p == 0 || !checkaff(p->mask, hart))
+            continue; 
           acquire(&p->lock);
-          if(p->state != RUNNABLE || !checkaff(p->mask, hart)) {
+          if(p->state != RUNNABLE || !checkaff(p->mask, hart) || p->runhart != victimhart) {
             release(&p->lock);
             continue;
           }
-          // Must able to migrate since the conditions are checked while locks are held.
-          runqdeq(p, victimhart); runqenq(p, hart);
+          acquire(&runqs[lock1].lock); acquire(&runqs[lock2].lock);
+          // Idle-stealing hart conditions can change while locks are free.
+          if(runqs[victimhart].proclen >= 2 && runqs[hart].proclen == 0) {
+            if (runqdeq(p, victimhart) < 0 || runqenq(p, hart) < 0)
+              panic("scheduler: failed to idle-steal process");
+            stolen = 1;
+          }
+          release(&runqs[lock2].lock); release(&runqs[lock1].lock);
           release(&p->lock);
-          stolen = 1;
-          break;
+          break; // Either stolen or the hart conditions are not met.
         }
-        
-        release(&runqs[lock2].lock);
-        release(&runqs[lock1].lock);
         if(stolen) break;
       }
       
@@ -637,7 +632,7 @@ runqadd(struct proc *p)
   }
   
   // Scan to find least-loaded, with early exit for good enough queues.
-  int tghart = -1;
+  int dsthart = -1;
   int llcnt = QPROC + 1;
   for(int h = 0; h < nharts; h++) {
     if(checkaff(p->mask, h)) {
@@ -651,7 +646,7 @@ runqadd(struct proc *p)
         release(&runqs[h].lock);
       }
       if(cnt < llcnt) {
-        tghart = h;
+        dsthart = h;
         llcnt = cnt;
       }
     }
@@ -660,23 +655,20 @@ runqadd(struct proc *p)
   if(lasthartena) {
     int lasthartcnt = runqs[p->lasthart].proclen;
     if(lasthartcnt < QPROC && lasthartcnt - llcnt < 2) {
-      tghart = p->lasthart;
+      dsthart = p->lasthart;
     }
   }
 
-  if(tghart >= 0) {
-    acquire(&runqs[tghart].lock);
-    if(runqenq(p, tghart) == 0) {
-      release(&runqs[tghart].lock);
+  if(dsthart >= 0) {
+    acquire(&runqs[dsthart].lock);
+    if(runqenq(p, dsthart) == 0) {
+      release(&runqs[dsthart].lock);
       return 0;
     }
-    release(&runqs[tghart].lock);
+    release(&runqs[dsthart].lock);
   }
   
   // Fallback that scans all harts.
-#ifdef LOG
-  printf("runqadd: the optimistic target hart (%d)'s runqueue is full\n", tghart);
-#endif
   for(int h = 0; h < nharts; h++) {
     if(checkaff(p->mask, h)) {
       acquire(&runqs[h].lock);
@@ -696,14 +688,14 @@ runqadd(struct proc *p)
 int
 runqrm(struct proc *p)
 {
-  int h = p->runhart;
-  if(0 <= h && h < nharts) {
-    acquire(&runqs[h].lock);
-    if(runqdeq(p, h) == 0) {
-      release(&runqs[h].lock);
-      return h;
+  int srchart = p->runhart;
+  if(0 <= srchart && srchart < nharts) {
+    acquire(&runqs[srchart].lock);
+    if(runqdeq(p, srchart) == 0) {
+      release(&runqs[srchart].lock);
+      return srchart;
     }
-    release(&runqs[h].lock);
+    release(&runqs[srchart].lock);
   }
   return -1;
 }
@@ -844,7 +836,8 @@ wakeup(void *chan)
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
 #ifdef SNU
-        runqadd(p);
+        if(runqadd(p) < 0)
+          panic("wakeup: failed to add process to runqueue");
 #endif
       }
       release(&p->lock);
@@ -868,7 +861,8 @@ kkill(int pid)
         // Wake process from sleep().
         p->state = RUNNABLE;
 #ifdef SNU
-        runqadd(p);
+        if(runqadd(p) < 0)
+          panic("kkill: failed to add process to runqueue");
 #endif
       }
       release(&p->lock);
@@ -953,7 +947,7 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printf("%d %s %s", p->pid, state, p->name);
+    printf("%d %s %s %d", p->pid, state, p->name, p->runhart);
     printf("\n");
   }
 }
