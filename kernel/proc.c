@@ -18,6 +18,9 @@ static int runqpush(struct runq*, struct proc*);
 static struct proc *runqpop(struct runq*);
 static struct proc *runqpeek(struct runq*);
 static int runqspush(struct proc*);
+
+static int nact = 0;
+struct spinlock nact_lock;
 #endif
 
 int nextpid = 1;
@@ -59,6 +62,8 @@ procinit(void)
   
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&nact_lock, "nact");
+  nact = 0;
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
@@ -262,6 +267,9 @@ userinit(void)
   PRINTLOG_START;
 #endif
 #ifdef SNU
+  acquire(&nact_lock);
+  nact++;
+  release(&nact_lock);
   if(runqspush(p) < 0)
     panic("userinit: failed to add process to runqueue");
 #endif
@@ -336,7 +344,21 @@ kfork(void)
   np->state = RUNNABLE;
 #ifdef SNU
   np->mask = p->mask;
+
+  acquire(&nact_lock);
+  if(nact >= nharts * QPROC) {
+    release(&nact_lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  nact++;
+  release(&nact_lock);
+
   if(runqspush(np) < 0) {
+    acquire(&nact_lock);
+    nact--;
+    release(&nact_lock);
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -399,6 +421,9 @@ kexit(int status)
 
   p->xstate = status;
   p->state = ZOMBIE;
+  acquire(&nact_lock);
+  nact--;
+  release(&nact_lock);
 
 #ifdef LOG
   PRINTLOG_END;
@@ -476,7 +501,6 @@ scheduler(void)
 #ifdef SNU
   int hart = cpuid();
   struct runq *rq = &runqs[hart];
-  int idlecnt = 0; // Count how many times the hart was idle since the last process was run.
 #endif
 
   c->proc = 0;
@@ -497,44 +521,34 @@ scheduler(void)
       panic("scheduler: failed to requeue the local process"); // Impossible.
     xp = p;
     release(&rq->lock);
-    idlecnt++;
 
     if(p) {
       acquire(&p->lock);
 
-      // The process is SLEEPING; try later in round-robin.
-      if(p->state != RUNNABLE) {
-        release(&p->lock);
-      }
-
-      // The process in RUNNABLE but not allowed; spill.
-      else if(!checkaff(p->mask, hart)) {
+      // The process in not allowed; spill.
+      if(!checkaff(p->mask, hart)) {
         if(runqspush(p) == 0)
           xp = 0; // Spill succeeded so do not push back to round-robin.
         release(&p->lock);
+        continue;
       }
 
-      // The process is RUNNABLE and allowed; run.
-      else {
-        p->state = RUNNING;
-        c->proc = p;
-  #ifdef LOG
-        PRINTLOG_START;
-  #endif
-        swtch(&c->context, &p->context);
-        c->proc = 0;
-        // A RUNNING process can be scheduled to RUNNABLE, SLEEPING, OR ZOMBIE.
-        if(p->state != RUNNABLE && p->state != SLEEPING)
-          xp = 0;
-        release(&p->lock);
-        idlecnt = 0;
-      }
-    } else {
-      idlecnt = QPROC;
+      // The process is allowed; run.
+      p->state = RUNNING;
+      c->proc = p;
+#ifdef LOG
+      PRINTLOG_START;
+#endif
+      swtch(&c->context, &p->context);
+      c->proc = 0;
+      // A RUNNING process can be scheduled to RUNNABLE, SLEEPING, OR ZOMBIE.
+      if(p->state != RUNNABLE)
+        xp = 0;
+      release(&p->lock);
     }
 
     // Idle-stealing.
-    if(idlecnt >= QPROC) {
+    else {
       int stolen = 0;
 
       for(int offset = 1; offset < nharts; offset++) {
@@ -578,7 +592,11 @@ scheduler(void)
       }
 
       if(!stolen) {
-        asm volatile("wfi");
+        acquire(&rq->lock);
+        int cnt = rq->count;
+        release(&rq->lock);
+        if(cnt == 0)
+          asm volatile("wfi");
       }
     }
 #else
@@ -859,6 +877,10 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+#ifdef SNU
+        if(runqspush(p) < 0)
+          panic("wakeup: failed to enqueue");
+#endif
       }
       release(&p->lock);
     }
@@ -880,6 +902,10 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
+#ifdef SNU
+        if(runqspush(p) < 0)
+          panic("kkill: failed to enqueue");
+#endif
       }
       release(&p->lock);
       return 0;

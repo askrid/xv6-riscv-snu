@@ -120,7 +120,7 @@ extern int nharts;
 // Per-hart run queue
 struct runq {
   struct spinlock lock;
-  struct proc *slots[QPROC]; // has either RUNNABLE or SLEEPING processes.
+  struct proc *slots[QPROC]; // has only RUNNABLE processes.
   int head;
   int tail;
   int count;
