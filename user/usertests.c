@@ -1000,6 +1000,8 @@ forkfork(char *s)
 void
 forkforkfork(char *s)
 {
+  uint64 begin, end;
+  begin = time();
   unlink("stopforking");
 
   int pid = fork();
@@ -1025,6 +1027,8 @@ forkforkfork(char *s)
   close(open("stopforking", O_CREATE|O_RDWR));
   wait(0);
   pause(10); // one second
+  end = time();
+  printf("%s: %lu cycles\n", s, end - begin);
 }
 
 // regression test. does reparent() violate the parent-then-child
