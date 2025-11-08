@@ -336,7 +336,7 @@ kfork(void)
   np->state = RUNNABLE;
 #ifdef SNU
   np->mask = p->mask;
-  if (runqspush(np) < 0) {
+  if(runqspush(np) < 0) {
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -470,12 +470,13 @@ kwait(uint64 addr)
 void
 scheduler(void)
 {
-  struct proc *p;
+  struct proc *p, *xp = 0;
   struct cpu *c = mycpu();
 
 #ifdef SNU
   int hart = cpuid();
   struct runq *rq = &runqs[hart];
+  int idlecnt = 0; // Count how many times the hart was idle since the last process was run.
 #endif
 
   c->proc = 0;
@@ -489,36 +490,51 @@ scheduler(void)
     intr_off();
 
 #ifdef SNU
+    // Round-robin scheduling.
     acquire(&rq->lock);
     p = runqpop(rq);
+    if(xp && runqpush(rq, xp) < 0)
+      panic("scheduler: failed to requeue the local process"); // Impossible.
+    xp = p;
     release(&rq->lock);
+    idlecnt++;
 
     if(p) {
       acquire(&p->lock);
-      if(p->state == RUNNABLE && checkaff(p->mask, hart)) {
+
+      // The process is SLEEPING; try later in round-robin.
+      if(p->state != RUNNABLE) {
+        release(&p->lock);
+      }
+
+      // The process in RUNNABLE but not allowed; spill.
+      else if(!checkaff(p->mask, hart)) {
+        if(runqspush(p) == 0)
+          xp = 0; // Spill succeeded so do not push back to round-robin.
+        release(&p->lock);
+      }
+
+      // The process is RUNNABLE and allowed; run.
+      else {
         p->state = RUNNING;
         c->proc = p;
-#ifdef LOG
+  #ifdef LOG
         PRINTLOG_START;
-#endif
+  #endif
         swtch(&c->context, &p->context);
         c->proc = 0;
-        if(p->state == RUNNABLE) {
-          acquire(&rq->lock);
-          if(runqpush(rq, p) < 0) {
-            release(&rq->lock);
-            if (runqspush(p) < 0)
-              panic("scheduler: failed to requeue");
-          } else {
-            release(&rq->lock);
-          }
-        }
-      } else if(p->state == RUNNABLE) {
-        if(runqspush(p) < 0)
-          panic("scheduler: failed to requeue");
+        // A RUNNING process can be scheduled to RUNNABLE, SLEEPING, OR ZOMBIE.
+        if(p->state != RUNNABLE && p->state != SLEEPING)
+          xp = 0;
+        release(&p->lock);
+        idlecnt = 0;
       }
-      release(&p->lock);
     } else {
+      idlecnt = QPROC;
+    }
+
+    // Idle-stealing.
+    if(idlecnt >= QPROC) {
       int stolen = 0;
 
       for(int offset = 1; offset < nharts; offset++) {
@@ -562,11 +578,7 @@ scheduler(void)
       }
 
       if(!stolen) {
-        acquire(&rq->lock);
-        int local = rq->count;
-        release(&rq->lock);
-        if(local == 0)
-          asm volatile("wfi");
+        asm volatile("wfi");
       }
     }
 #else
@@ -847,10 +859,6 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
-#ifdef SNU
-        if(runqspush(p) < 0)
-          panic("wakeup: failed to add process to runqueue");
-#endif
       }
       release(&p->lock);
     }
@@ -872,10 +880,6 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
-#ifdef SNU
-        if(runqspush(p) < 0)
-          panic("kkill: failed to add process to runqueue");
-#endif
       }
       release(&p->lock);
       return 0;
