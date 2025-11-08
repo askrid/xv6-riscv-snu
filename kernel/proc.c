@@ -550,13 +550,18 @@ scheduler(void)
     // Idle-stealing.
     else {
       int stolen = 0;
+      int victim = -1;
+      int lock1 = 0, lock2 = 0;
+      struct runq *rq1 = 0, *rq2 = 0;
+      int batch = 0;
+      struct proc *p = 0;
 
       for(int offset = 1; offset < nharts; offset++) {
-        int victim = (hart + offset) % nharts;
-        int lock1 = (hart < victim) ? hart : victim;
-        int lock2 = (hart < victim) ? victim : hart;
-        struct runq *rq1 = &runqs[lock1];
-        struct runq *rq2 = &runqs[lock2];
+        victim = (hart + offset) % nharts;
+        lock1 = (hart < victim) ? hart : victim;
+        lock2 = (hart < victim) ? victim : hart;
+        rq1 = &runqs[lock1];
+        rq2 = &runqs[lock2];
 
         acquire(&rq1->lock);
         acquire(&rq2->lock);
@@ -572,26 +577,26 @@ scheduler(void)
           continue;
         }
 
-        struct proc *p = runqpeek(&runqs[victim]);
-        if(p == 0 || !checkaff(p->mask, hart)) {
-          release(&rq2->lock);
-          release(&rq1->lock);
-          continue;
+        batch = runqs[victim].count / 2;
+        for(int i = 0; i < batch; i++) {
+          p = runqpeek(&runqs[victim]);
+          if(p == 0 || !checkaff(p->mask, hart)) {
+            release(&rq2->lock);
+            release(&rq1->lock);
+            continue;
+          }
+          if(runqpop(&runqs[victim]) != p)
+            panic("scheduler: failed to pop victim");
+          if(runqpush(&runqs[hart], p) < 0)
+            panic("scheduler: failed to push stolen proc");
+          stolen = 1;
         }
-
-        if(runqpop(&runqs[victim]) != p)
-          panic("scheduler: failed to pop victim");
-        if(runqpush(&runqs[hart], p) < 0)
-          panic("scheduler: failed to push stolen proc");
-
         release(&rq2->lock);
         release(&rq1->lock);
-
-        stolen = 1;
         break;
       }
 
-      if(!stolen) {
+      if(stolen == 0) {
         acquire(&rq->lock);
         int cnt = rq->count;
         release(&rq->lock);
