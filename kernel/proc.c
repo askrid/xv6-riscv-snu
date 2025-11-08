@@ -21,6 +21,8 @@ static int runqspush(struct proc*);
 
 static int nact = 0;
 struct spinlock nact_lock;
+
+#define LOAD_BAL_BACKOFF_MAX 63
 #endif
 
 int nextpid = 1;
@@ -501,6 +503,8 @@ scheduler(void)
 #ifdef SNU
   int hart = cpuid();
   struct runq *rq = &runqs[hart];
+  int lb_backoff_win = 0;
+  int lb_backoff_rem = 0;
 #endif
 
   c->proc = 0;
@@ -523,6 +527,8 @@ scheduler(void)
     release(&rq->lock);
 
     if(p) {
+      lb_backoff_win = 0;
+      lb_backoff_rem = 0;
       acquire(&p->lock);
 
       // The process in not allowed; spill.
@@ -549,59 +555,83 @@ scheduler(void)
 
     // Idle-stealing.
     else {
-      int stolen = 0;
-      int victim = -1;
-      int lock1 = 0, lock2 = 0;
-      struct runq *rq1 = 0, *rq2 = 0;
-      int batch = 0;
-      struct proc *p = 0;
-
-      for(int offset = 1; offset < nharts; offset++) {
-        victim = (hart + offset) % nharts;
-        lock1 = (hart < victim) ? hart : victim;
-        lock2 = (hart < victim) ? victim : hart;
-        rq1 = &runqs[lock1];
-        rq2 = &runqs[lock2];
-
-        acquire(&rq1->lock);
-        acquire(&rq2->lock);
-
-        if(runqs[hart].count > 0) {
-          release(&rq2->lock);
-          release(&rq1->lock);
-          break;
-        }
-        if(runqs[victim].count < 2) {
-          release(&rq2->lock);
-          release(&rq1->lock);
-          continue;
-        }
-
-        batch = runqs[victim].count / 2;
-        for(int i = 0; i < batch; i++) {
-          p = runqpeek(&runqs[victim]);
-          if(p == 0 || !checkaff(p->mask, hart)) {
-            release(&rq2->lock);
-            release(&rq1->lock);
-            continue;
-          }
-          if(runqpop(&runqs[victim]) != p)
-            panic("scheduler: failed to pop victim");
-          if(runqpush(&runqs[hart], p) < 0)
-            panic("scheduler: failed to push stolen proc");
-          stolen = 1;
-        }
-        release(&rq2->lock);
-        release(&rq1->lock);
-        break;
-      }
-
-      if(stolen == 0) {
+      int skip = 0;
+      if(lb_backoff_rem > 0) {
+        lb_backoff_rem--;
+        skip = 1;
+        
         acquire(&rq->lock);
         int cnt = rq->count;
         release(&rq->lock);
         if(cnt == 0)
           asm volatile("wfi");
+      }
+
+      if(!skip) {
+        int stolen = 0;
+        int victim = -1;
+        int lock1 = 0, lock2 = 0;
+        struct runq *rq1 = 0, *rq2 = 0;
+        int batch = 0;
+        struct proc *p = 0;
+
+        for(int offset = 1; offset < nharts; offset++) {
+          victim = (hart + offset) % nharts;
+          lock1 = (hart < victim) ? hart : victim;
+          lock2 = (hart < victim) ? victim : hart;
+          rq1 = &runqs[lock1];
+          rq2 = &runqs[lock2];
+
+          acquire(&rq1->lock);
+          acquire(&rq2->lock);
+
+          if(runqs[hart].count > 0) {
+            release(&rq2->lock);
+            release(&rq1->lock);
+            break;
+          }
+          if(runqs[victim].count < 2) {
+            release(&rq2->lock);
+            release(&rq1->lock);
+            continue;
+          }
+
+          batch = runqs[victim].count / 2;
+          for(int i = 0; i < batch; i++) {
+            p = runqpeek(&runqs[victim]);
+            if(p == 0 || !checkaff(p->mask, hart)) {
+              continue;
+            }
+            if(runqpop(&runqs[victim]) != p)
+              panic("scheduler: failed to pop victim");
+            if(runqpush(&runqs[hart], p) < 0)
+              panic("scheduler: failed to push stolen proc");
+            stolen = 1;
+          }
+
+          release(&rq2->lock);
+          release(&rq1->lock);
+          break;
+        }
+
+        if(stolen) {
+          lb_backoff_win = 0;
+          lb_backoff_rem = 0;
+        } else {
+          if(lb_backoff_win == 0)
+            lb_backoff_win = 1;
+          else {
+            lb_backoff_win = (lb_backoff_win << 1) | 1;
+            if(lb_backoff_win > LOAD_BAL_BACKOFF_MAX)
+              lb_backoff_win = LOAD_BAL_BACKOFF_MAX;
+          }
+          lb_backoff_rem = lb_backoff_win;
+          acquire(&rq->lock);
+          int cnt = rq->count;
+          release(&rq->lock);
+          if(cnt == 0)
+            asm volatile("wfi");
+        }
       }
     }
 #else
