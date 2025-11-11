@@ -101,6 +101,12 @@ extern uint64 sys_unlink(void);
 extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
+#ifdef SNU
+extern uint64 sys_meminfo(void);
+extern uint64 sys_rss_set(void);
+extern uint64 sys_rss_get(void);
+extern uint64 sys_rss_stat(void);
+#endif
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
@@ -126,6 +132,12 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+#ifdef SNU
+[SYS_meminfo]   sys_meminfo,
+[SYS_rss_set]   sys_rss_set,
+[SYS_rss_get]   sys_rss_get,
+[SYS_rss_stat]  sys_rss_stat,
+#endif
 };
 
 void

@@ -79,6 +79,19 @@ struct trapframe {
   /* 280 */ uint64 t6;
 };
 
+#ifdef SNU
+struct rss_stats {
+  int   quota;            // RSS quota
+  int   rss;              // Resident set size
+  int   nrss;             // Non-resident (swapped) set size
+  int   faults;           // Number of page faults
+  int   swapins;          // Number of swap-ins
+  int   swapouts;         // Number of swap-outs
+};
+
+#define DEFAULT_RSS_QUOTA   20      // default rss quota
+#endif
+
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
@@ -104,4 +117,8 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+#ifdef SNU
+  struct rss_stats rss;        // Per-process paging statistics
+#endif
 };

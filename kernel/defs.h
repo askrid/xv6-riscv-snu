@@ -55,10 +55,21 @@ int             writei(struct inode*, int, uint64, uint, uint);
 void            itrunc(struct inode*);
 void            ireclaim(int);
 
+#ifdef SNU
+// swap.c
+extern int      freeswap;
+void            swapinit(int);
+void            swapread(uint64, int);
+void            swapwrite(uint64, int);
+#endif
+
 // kalloc.c
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+#ifdef SNU
+extern int      freemem;
+#endif
 
 // log.c
 void            initlog(int, struct superblock*);

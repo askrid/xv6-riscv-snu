@@ -42,3 +42,8 @@ entry("getpid");
 entry("sbrk");
 entry("pause");
 entry("uptime");
+# SNU
+entry("meminfo");
+entry("rss_set");
+entry("rss_get");
+entry("rss_stat");

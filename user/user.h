@@ -2,6 +2,17 @@
 
 struct stat;
 
+#ifdef SNU
+struct rss_stats {
+  int   quota;        // RSS quota
+  int   rss;          // Resident set size
+  int   nrss;         // Non-resident (swapped) set size
+  int   faults;       // Number of page faults
+  int   swapins;      // Number of swap-ins
+  int   swapouts;     // Number of swap-outs
+};
+#endif
+
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
@@ -24,6 +35,12 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+#ifdef SNU
+int meminfo(void);
+int rss_set(int);
+int rss_get(void);
+int rss_stat(struct rss_stats *);
+#endif
 
 // ulib.c
 int stat(const char*, struct stat*);

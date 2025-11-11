@@ -16,10 +16,22 @@
 #include "buf.h"
 #include "virtio.h"
 
-// the address of virtio mmio register r.
-#define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
+#ifdef SNU
+#define NVDISK      2
+#endif
 
+// the address of virtio mmio register r.
+#ifdef SNU
+#define R(d,r)  ((volatile uint32*)((d)->mmio_base + (r)))
+#else
+#define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
+#endif
+
+#ifdef SNU
+struct disk {
+#else
 static struct disk {
+#endif
   // a set (not a ring) of DMA descriptors, with which the
   // driver tells the device where to read and write individual
   // disk operations. there are NUM descriptors.
@@ -55,9 +67,119 @@ static struct disk {
   struct virtio_blk_req ops[NUM];
   
   struct spinlock vdisk_lock;
-  
-} disk;
 
+#ifdef SNU
+  uint64 mmio_base;
+};
+
+static struct disk vdisk[NVDISK];
+static uint64 virtio_base[NVDISK] = { VIRTIO0, VIRTIO1 };
+#else
+} disk;
+#endif
+
+#ifdef SNU
+void
+virtio_disk_init_one(int dev, struct disk *d, uint64 base)
+{
+  uint32 status = 0;
+  initlock(&d->vdisk_lock, "virtio_disk");
+  d->mmio_base = base;
+
+  if(*R(d, VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
+     *R(d, VIRTIO_MMIO_VERSION) != 2 ||
+     *R(d, VIRTIO_MMIO_DEVICE_ID) != 2 ||
+     *R(d, VIRTIO_MMIO_VENDOR_ID) != 0x554d4551){
+    panic("could not find virtio disk");
+  }
+  
+  // reset device
+  *R(d, VIRTIO_MMIO_STATUS) = status;
+
+  // set ACKNOWLEDGE status bit
+  status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
+  *R(d, VIRTIO_MMIO_STATUS) = status;
+
+  // set DRIVER status bit
+  status |= VIRTIO_CONFIG_S_DRIVER;
+  *R(d, VIRTIO_MMIO_STATUS) = status;
+
+  // negotiate features
+  uint64 features = *R(d, VIRTIO_MMIO_DEVICE_FEATURES);
+  features &= ~(1 << VIRTIO_BLK_F_RO);
+  features &= ~(1 << VIRTIO_BLK_F_SCSI);
+  features &= ~(1 << VIRTIO_BLK_F_CONFIG_WCE);
+  features &= ~(1 << VIRTIO_BLK_F_MQ);
+  features &= ~(1 << VIRTIO_F_ANY_LAYOUT);
+  features &= ~(1 << VIRTIO_RING_F_EVENT_IDX);
+  features &= ~(1 << VIRTIO_RING_F_INDIRECT_DESC);
+  *R(d, VIRTIO_MMIO_DRIVER_FEATURES) = features;
+
+  // tell device that feature negotiation is complete.
+  status |= VIRTIO_CONFIG_S_FEATURES_OK;
+  *R(d, VIRTIO_MMIO_STATUS) = status;
+
+  // re-read status to ensure FEATURES_OK is set.
+  status = *R(d, VIRTIO_MMIO_STATUS);
+  if(!(status & VIRTIO_CONFIG_S_FEATURES_OK))
+    panic("virtio disk FEATURES_OK unset");
+
+  // initialize queue 0.
+  *R(d, VIRTIO_MMIO_QUEUE_SEL) = 0;
+
+  // ensure queue 0 is not in use.
+  if(*R(d, VIRTIO_MMIO_QUEUE_READY))
+    panic("virtio disk should not be ready");
+
+  // check maximum queue size.
+  uint32 max = *R(d, VIRTIO_MMIO_QUEUE_NUM_MAX);
+  if(max == 0)
+    panic("virtio disk has no queue 0");
+  if(max < NUM)
+    panic("virtio disk max queue too short");
+
+  // allocate and zero queue memory.
+  d->desc = kalloc();
+  d->avail = kalloc();
+  d->used = kalloc();
+  if(!d->desc || !d->avail || !d->used)
+    panic("virtio disk kalloc");
+  memset(d->desc, 0, PGSIZE);
+  memset(d->avail, 0, PGSIZE);
+  memset(d->used, 0, PGSIZE);
+
+  // set queue size.
+  *R(d, VIRTIO_MMIO_QUEUE_NUM) = NUM;
+
+  // write physical addresses.
+  *R(d, VIRTIO_MMIO_QUEUE_DESC_LOW) = (uint64)d->desc;
+  *R(d, VIRTIO_MMIO_QUEUE_DESC_HIGH) = (uint64)d->desc >> 32;
+  *R(d, VIRTIO_MMIO_DRIVER_DESC_LOW) = (uint64)d->avail;
+  *R(d, VIRTIO_MMIO_DRIVER_DESC_HIGH) = (uint64)d->avail >> 32;
+  *R(d, VIRTIO_MMIO_DEVICE_DESC_LOW) = (uint64)d->used;
+  *R(d, VIRTIO_MMIO_DEVICE_DESC_HIGH) = (uint64)d->used >> 32;
+
+  // queue is ready.
+  *R(d, VIRTIO_MMIO_QUEUE_READY) = 0x1;
+
+  // all NUM descriptors start out unused.
+  for(int i = 0; i < NUM; i++)
+    d->free[i] = 1;
+
+  // tell device we're completely ready.
+  status |= VIRTIO_CONFIG_S_DRIVER_OK;
+  *R(d, VIRTIO_MMIO_STATUS) = status;
+
+  // plic.c and trap.c arrange for interrupts from VIRTIO0_IRQ.
+}
+
+void
+virtio_disk_init(void)
+{
+  for (int i = 0; i < NVDISK; i++)
+    virtio_disk_init_one(i, &vdisk[i], virtio_base[i]);
+}
+#else
 void
 virtio_disk_init(void)
 {
@@ -151,8 +273,22 @@ virtio_disk_init(void)
 
   // plic.c and trap.c arrange for interrupts from VIRTIO0_IRQ.
 }
+#endif
 
 // find a free descriptor, mark it non-free, return its index.
+#ifdef SNU
+static int
+alloc_desc(struct disk *d)
+{
+  for(int i = 0; i < NUM; i++){
+    if(d->free[i]){
+      d->free[i] = 0;
+      return i;
+    }
+  }
+  return -1;
+}
+#else
 static int
 alloc_desc()
 {
@@ -164,8 +300,25 @@ alloc_desc()
   }
   return -1;
 }
+#endif
 
 // mark a descriptor as free.
+#ifdef SNU
+static void
+free_desc(struct disk *d, int i)
+{
+  if(i >= NUM)
+    panic("free_desc 1");
+  if(d->free[i])
+    panic("free_desc 2");
+  d->desc[i].addr = 0;
+  d->desc[i].len = 0;
+  d->desc[i].flags = 0;
+  d->desc[i].next = 0;
+  d->free[i] = 1;
+  wakeup(&d->free[0]);
+}
+#else
 static void
 free_desc(int i)
 {
@@ -180,8 +333,24 @@ free_desc(int i)
   disk.free[i] = 1;
   wakeup(&disk.free[0]);
 }
+#endif
 
 // free a chain of descriptors.
+#ifdef SNU
+static void
+free_chain(struct disk *d, int i)
+{
+  while(1){
+    int flag = d->desc[i].flags;
+    int nxt = d->desc[i].next;
+    free_desc(d, i);
+    if(flag & VRING_DESC_F_NEXT)
+      i = nxt;
+    else
+      break;
+  }
+}
+#else
 static void
 free_chain(int i)
 {
@@ -195,9 +364,25 @@ free_chain(int i)
       break;
   }
 }
+#endif
 
 // allocate three descriptors (they need not be contiguous).
 // disk transfers always use three descriptors.
+#ifdef SNU
+static int
+alloc3_desc(struct disk *d, int *idx)
+{
+  for(int i = 0; i < 3; i++){
+    idx[i] = alloc_desc(d);
+    if(idx[i] < 0){
+      for(int j = 0; j < i; j++)
+        free_desc(d, idx[j]);
+      return -1;
+    }
+  }
+  return 0;
+}
+#else
 static int
 alloc3_desc(int *idx)
 {
@@ -211,7 +396,91 @@ alloc3_desc(int *idx)
   }
   return 0;
 }
+#endif
 
+#ifdef SNU
+void
+virtio_disk_rw(struct buf *b, int write)
+{
+  int dno = b->dev;         // ROOTDEV:0, SWAPDEV:1
+  struct disk *d = &vdisk[dno];
+
+  uint64 sector = b->blockno * (BSIZE / 512);
+
+  acquire(&d->vdisk_lock);
+
+  // the spec's Section 5.2 says that legacy block operations use
+  // three descriptors: one for type/reserved/sector, one for the
+  // data, one for a 1-byte status result.
+
+  // allocate the three descriptors.
+  int idx[3];
+  while(1){
+    if(alloc3_desc(d, idx) == 0) {
+      break;
+    }
+    sleep(&d->free[0], &d->vdisk_lock);
+  }
+
+  // format the three descriptors.
+  // qemu's virtio-blk.c reads them.
+
+  struct virtio_blk_req *buf0 = &d->ops[idx[0]];
+
+  if(write)
+    buf0->type = VIRTIO_BLK_T_OUT; // write the disk
+  else
+    buf0->type = VIRTIO_BLK_T_IN; // read the disk
+  buf0->reserved = 0;
+  buf0->sector = sector;
+
+  d->desc[idx[0]].addr = (uint64) buf0;
+  d->desc[idx[0]].len = sizeof(struct virtio_blk_req);
+  d->desc[idx[0]].flags = VRING_DESC_F_NEXT;
+  d->desc[idx[0]].next = idx[1];
+
+  d->desc[idx[1]].addr = (uint64) b->data;
+  d->desc[idx[1]].len = BSIZE;
+  if(write)
+    d->desc[idx[1]].flags = 0; // device reads b->data
+  else
+    d->desc[idx[1]].flags = VRING_DESC_F_WRITE; // device writes b->data
+  d->desc[idx[1]].flags |= VRING_DESC_F_NEXT;
+  d->desc[idx[1]].next = idx[2];
+
+  d->info[idx[0]].status = 0xff; // device writes 0 on success
+  d->desc[idx[2]].addr = (uint64) &d->info[idx[0]].status;
+  d->desc[idx[2]].len = 1;
+  d->desc[idx[2]].flags = VRING_DESC_F_WRITE; // device writes the status
+  d->desc[idx[2]].next = 0;
+
+  // record struct buf for virtio_disk_intr().
+  b->disk = 1;
+  d->info[idx[0]].b = b;
+
+  // tell the device the first index in our chain of descriptors.
+  d->avail->ring[d->avail->idx % NUM] = idx[0];
+
+  __sync_synchronize();
+
+  // tell the device another avail ring entry is available.
+  d->avail->idx += 1; // not % NUM ...
+
+  __sync_synchronize();
+
+  *R(d, VIRTIO_MMIO_QUEUE_NOTIFY) = 0; // value is queue number
+
+  // Wait for virtio_disk_intr() to say request has finished.
+  while(b->disk == 1) {
+    sleep(b, &d->vdisk_lock);
+  }
+
+  d->info[idx[0]].b = 0;
+  free_chain(d, idx[0]);
+
+  release(&d->vdisk_lock);
+}
+#else
 void
 virtio_disk_rw(struct buf *b, int write)
 {
@@ -290,7 +559,48 @@ virtio_disk_rw(struct buf *b, int write)
 
   release(&disk.vdisk_lock);
 }
+#endif
 
+#ifdef SNU
+void
+virtio_disk_intr()
+{
+  for (int i = 0; i < NVDISK; i++)
+  {
+    struct disk *d = &vdisk[i];
+
+    acquire(&d->vdisk_lock);
+
+    // the device won't raise another interrupt until we tell it
+    // we've seen this interrupt, which the following line does.
+    // this may race with the device writing new entries to
+    // the "used" ring, in which case we may process the new
+    // completion entries in this interrupt, and have nothing to do
+    // in the next interrupt, which is harmless.
+    *R(d, VIRTIO_MMIO_INTERRUPT_ACK) = *R(d, VIRTIO_MMIO_INTERRUPT_STATUS) & 0x3;
+
+    __sync_synchronize();
+
+    // the device increments disk.used->idx when it
+    // adds an entry to the used ring.
+
+    while(d->used_idx != d->used->idx){
+      __sync_synchronize();
+      int id = d->used->ring[d->used_idx % NUM].id;
+
+      if(d->info[id].status != 0)
+        panic("virtio_disk_intr status");
+
+      struct buf *b = d->info[id].b;
+      b->disk = 0;   // disk is done with buf
+      wakeup(b);
+
+      d->used_idx += 1;
+    }
+    release(&d->vdisk_lock);
+  }
+}
+#else
 void
 virtio_disk_intr()
 {
@@ -325,3 +635,4 @@ virtio_disk_intr()
 
   release(&disk.vdisk_lock);
 }
+#endif

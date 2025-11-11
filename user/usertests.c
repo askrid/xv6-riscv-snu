@@ -2729,6 +2729,7 @@ struct test {
   {forkfork, "forkfork"},
   {forkforkfork, "forkforkfork"},
   {reparent2, "reparent2"},
+#ifndef SNU
   {mem, "mem"},
   {sharedfd, "sharedfd"},
   {fourfiles, "fourfiles"},
@@ -2747,9 +2748,12 @@ struct test {
   {forktest, "forktest"},
   {sbrkbasic, "sbrkbasic"},
   {sbrkmuch, "sbrkmuch"},
+#endif
   {kernmem, "kernmem"},
   {MAXVAplus, "MAXVAplus"},
+#ifndef SNU
   {sbrkfail, "sbrkfail"},
+#endif
   {sbrkarg, "sbrkarg"},
   {validatetest, "validatetest"},
   {bsstest, "bsstest"},
@@ -3132,7 +3136,11 @@ int
 drivetests(int quick, int continuous, char *justone) {
   do {
     printf("usertests starting\n");
+#ifdef SNU
+    int free0 = meminfo();
+#else
     int free0 = countfree();
+#endif
     int free1 = 0;
     int ntests = 0;
     int n;
@@ -3156,7 +3164,12 @@ drivetests(int quick, int continuous, char *justone) {
         ntests += n;
       }
     }
+#ifdef SNU
+    pause(10);      // give some time to release memory and swap slots for terminated processes
+    if((free1 = meminfo()) < free0) {
+#else
     if((free1 = countfree()) < free0) {
+#endif
       printf("FAILED -- lost some free pages %d (out of %d)\n", free1, free0);
       if(continuous != 2) {
         return 1;

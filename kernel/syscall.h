@@ -20,3 +20,9 @@
 #define SYS_link   19
 #define SYS_mkdir  20
 #define SYS_close  21
+#ifdef SNU
+#define SYS_meminfo   30
+#define SYS_rss_set   40
+#define SYS_rss_get   41
+#define SYS_rss_stat  42
+#endif

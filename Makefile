@@ -1,3 +1,19 @@
+# SNU ----------------------------------------------------
+# Please specify your student ID:
+STUDENTID =
+
+# Do not change the following PANUM
+PANUM = pa4
+_PANUM = $(strip $(PANUM))
+ifndef STUDENTID
+$(error Please set STUDENTID in Makefile)
+endif
+ifneq ($(shell git rev-parse --abbrev-ref HEAD), $(_PANUM))
+$(error You are not on $(_PANUM) branch; do "$$ git checkout $(_PANUM)")
+endif
+_STUDENTID = $(strip $(STUDENTID))
+#---------------------------------------------------------
+
 K=kernel
 U=user
 
@@ -28,7 +44,8 @@ OBJS = \
   $K/sysfile.o \
   $K/kernelvec.o \
   $K/plic.o \
-  $K/virtio_disk.o
+  $K/virtio_disk.o \
+  $K/swap.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -117,6 +134,10 @@ $U/_forktest: $U/forktest.o $(ULIB)
 mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
 	gcc -I. -o mkfs/mkfs mkfs/mkfs.c
 
+# SNU
+mkfs/mkswap: mkfs/mkswap.c $K/swap.h $K/param.h
+	gcc -I. -o mkfs/mkswap mkfs/mkswap.c
+
 # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
 # that disk image changes after first build are persistent until clean.  More
 # details:
@@ -143,9 +164,14 @@ UPROGS=\
 	$U/_logstress\
 	$U/_forphan\
 	$U/_dorphan\
+	$U/_vmtest\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
+
+swap.img: mkfs/mkswap
+	qemu-img create -f raw swap.img 32M
+	mkfs/mkswap swap.img
 
 -include kernel/*.d user/*.d
 
@@ -155,7 +181,8 @@ clean:
 	$K/kernel fs.img \
 	mkfs/mkfs .gdbinit \
         $U/usys.S \
-	$(UPROGS)
+	$(UPROGS) \
+	mkfs/mkswap swap.img \
 
 # try to generate a unique GDB port
 GDBPORT = $(shell expr `id -u` % 5000 + 25000)
@@ -171,14 +198,19 @@ QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nogr
 QEMUOPTS += -global virtio-mmio.force-legacy=false
 QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0
 QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+# SNU
+QEMUOPTS += -drive file=swap.img,if=none,format=raw,id=x1
+QEMUOPTS += -device virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1
 
-qemu: check-qemu-version $K/kernel fs.img
+# SNU
+qemu: check-qemu-version $K/kernel fs.img swap.img
 	$(QEMU) $(QEMUOPTS)
 
 .gdbinit: .gdbinit.tmpl-riscv
 	sed "s/:1234/:$(GDBPORT)/" < $^ > $@
 
-qemu-gdb: $K/kernel .gdbinit fs.img
+# SNU
+qemu-gdb: $K/kernel .gdbinit fs.img swap.img
 	@echo "*** Now run 'gdb' in another window." 1>&2
 	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
 

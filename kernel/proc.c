@@ -125,6 +125,10 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+#ifdef SNU
+  p->rss.quota = DEFAULT_RSS_QUOTA;
+#endif
+
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -169,6 +173,9 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+#ifdef SNU
+  memset(&p->rss, 0, sizeof(p->rss));
+#endif
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -514,6 +521,9 @@ forkret(void)
     // regular process (e.g., because it calls sleep), and thus cannot
     // be run from main().
     fsinit(ROOTDEV);
+#ifdef SNU
+    swapinit(SWAPDEV);
+#endif
 
     first = 0;
     // ensure other cores see first=0.
@@ -681,7 +691,16 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
+#ifdef SNU
+    printf("%d %s %s Q:%d R:%d N:%d F:%d I:%d O:%d", p->pid, state, p->name,
+        p->rss.quota, p->rss.rss, p->rss.nrss, p->rss.faults, p->rss.swapins, p->rss.swapouts);
+#else
     printf("%d %s %s", p->pid, state, p->name);
+#endif
     printf("\n");
   }
+#ifdef SNU
+    printf("freemem:  %d\n", freemem);
+    printf("freeswap: %d\n", freeswap);
+#endif
 }

@@ -23,6 +23,10 @@ struct {
   struct run *freelist;
 } kmem;
 
+#ifdef SNU
+int freemem = 0;
+#endif
+
 void
 kinit()
 {
@@ -59,6 +63,9 @@ kfree(void *pa)
   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
+#ifdef SNU
+  freemem++;
+#endif
   release(&kmem.lock);
 }
 
@@ -73,7 +80,14 @@ kalloc(void)
   acquire(&kmem.lock);
   r = kmem.freelist;
   if(r)
+#ifdef SNU
+  {
+    freemem--;
     kmem.freelist = r->next;
+  }
+#else
+    kmem.freelist = r->next;
+#endif
   release(&kmem.lock);
 
   if(r)
