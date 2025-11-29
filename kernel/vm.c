@@ -211,7 +211,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     if((*pte & PTE_V) == 0)  // has physical page been allocated?
       continue;
 #ifdef SNU
-    if(p && p->pagetable == pagetable && (*pte & PTE_U))
+    if(p && p->pagetable == pagetable)
       p->rss.rss--;
 #endif
     if(do_free){
@@ -337,8 +337,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       goto err;
     }
 #ifdef SNU
-    if(flags & PTE_U)
-      ncopied++;
+    ncopied++;
 #endif
   }
 #ifdef SNU
