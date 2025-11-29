@@ -83,35 +83,36 @@ swapwrite(uint64 pa, int slot)
 uint64
 sys_rss_set(void)
 {
+  int quota;
+  struct proc *p = myproc();
 
+  argint(0, &quota);
+  if(quota <= 0)
+    return 0;
 
-
-
-
-  return 0;
+  p->rss.quota = quota;
+  return 1;
 }
-
 
 uint64
 sys_rss_get(void)
 {
+  struct proc *p = myproc();
 
-
-
-
-
-  return 0;
+  return p->rss.quota;
 }
 
 uint64
 sys_rss_stat(void)
 {
+  uint64 addr;
+  struct proc *p = myproc();
 
+  argaddr(0, &addr);
+  if(copyout(p->pagetable, addr, (char *)&p->rss, sizeof(p->rss)) < 0)
+    return 0;
 
-
-
-
-  return 0;
+  return 1;
 }
 
 uint64

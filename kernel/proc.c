@@ -104,6 +104,9 @@ allocpid()
 
 // Look in the process table for an UNUSED proc.
 // If found, initialize state required to run in the kernel,
+
+// Look in the process table for an UNUSED proc.
+// If found, initialize state required to run in the kernel,
 // and return with p->lock held.
 // If there are no free procs, or a memory allocation fails, return 0.
 static struct proc*
@@ -266,6 +269,9 @@ kfork(void)
   int i, pid;
   struct proc *np;
   struct proc *p = myproc();
+#ifdef SNU
+  int ncopied;
+#endif
 
   // Allocate process.
   if((np = allocproc()) == 0){
@@ -273,12 +279,19 @@ kfork(void)
   }
 
   // Copy user memory from parent to child.
+#ifdef SNU
+  if((ncopied = uvmcopy(p->pagetable, np->pagetable, p->sz)) < 0){
+#else
   if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+#endif
     freeproc(np);
     release(&np->lock);
     return -1;
   }
   np->sz = p->sz;
+#ifdef SNU
+  np->rss.rss = ncopied;
+#endif
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
