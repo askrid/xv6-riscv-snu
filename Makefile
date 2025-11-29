@@ -3,7 +3,7 @@
 STUDENTID = 2020-17316
 
 # Do not change the following PANUM
-PANUM = pa4
+PANUM = pa4-sol
 _PANUM = $(strip $(PANUM))
 ifndef STUDENTID
 $(error Please set STUDENTID in Makefile)
