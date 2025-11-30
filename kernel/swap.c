@@ -31,14 +31,15 @@ struct superblock_swap sb_swap;
 int freeswap =  0;
 
 #ifdef SWAP
-// FIFO entry pool - static allocation to avoid kalloc overhead
+// Statically allocate the rssq pool to avoid kalloc memory overhead.
 #define NRSSQENTRY (NPROC * 400)
-static struct rssq_entry rssq_entries[NRSSQENTRY];
-static struct rssq_entry *rssq_freelist;
+static struct rssq rssq_pool[NRSSQENTRY];
+static struct rssq *rssq_freelist;
+static struct spinlock rssq_freelist_lk;
 
-// Swap slot bitmap - track which slots are in use
-// Slot 0 is reserved for superblock, usable slots are 1 to sb_swap.size-1
-static char *swap_bitmap;
+// Swap slots bitmap tracks which slots are in use.
+static char *swapslots;
+static struct spinlock swapslots_lk;
 #endif
 
 static inline void
@@ -52,35 +53,50 @@ read_swapsb(int dev, struct superblock_swap *sb)
 }
 
 #ifdef SWAP
-// Initialize the FIFO entry pool
+// Initialize the rssq freelist.
 static void
-rssq_entries_init(void)
+rssq_init(void)
 {
   rssq_freelist = 0;
   for (int i = 0; i < NRSSQENTRY; i++) {
-    rssq_entries[i].next = rssq_freelist;
-    rssq_freelist = &rssq_entries[i];
+    rssq_pool[i].next = rssq_freelist;
+    rssq_freelist = &rssq_pool[i];
   }
 }
 
-// Allocate an entry from the pool
-static struct rssq_entry *
-rssq_entries_alloc(void)
+// Allocate an entry from the rssq freelist.
+static struct rssq *
+rssq_alloc(void)
 {
-  struct rssq_entry *e = rssq_freelist;
+  acquire(&rssq_freelist_lk);
+  struct rssq *e = rssq_freelist;
   if (e) {
     rssq_freelist = e->next;
     e->next = 0;
   }
+  release(&rssq_freelist_lk);
   return e;
 }
 
-// Return an entry to the pool
+// Return an entry to the rssq freelist.
 static void
-rssq_entries_free(struct rssq_entry *e)
+rssq_free(struct rssq *e)
 {
+  acquire(&rssq_freelist_lk);
   e->next = rssq_freelist;
   rssq_freelist = e;
+  release(&rssq_freelist_lk);
+}
+
+// Initialize the swapslots bitmap page.
+static void
+swapslots_init(void)
+{
+  if ((swapslots = kalloc()) == 0) // Maximum 4,096 * 8 = 32,768 slots.
+    panic("swapslots_init: kalloc fail");
+  memset(swapslots, 0, PGSIZE);
+  // The first slot is used for the superblock.
+  swapslots[0] |= 1;
 }
 #endif
 
@@ -95,15 +111,10 @@ swapinit(int dev)
   freeswap = sb_swap.size - 1;        // swap block 0 is reserved for swap superblock
 
 #ifdef SWAP
-  // Initialize FIFO entry pool
-  rssq_entries_init();
-  
-  // Allocate and initialize swap bitmap
-  if ((swap_bitmap = kalloc()) == 0)
-    panic("swapinit: cannot allocate swap bitmap");
-  memset(swap_bitmap, 0, PGSIZE);
-  // Mark slot 0 as used (superblock)
-  swap_bitmap[0] |= 1;
+  initlock(&rssq_freelist_lk, "rssq_freelist");
+  initlock(&swapslots_lk, "swapslots");
+  rssq_init();
+  swapslots_init();
 #endif
 }
 
@@ -141,17 +152,21 @@ swapwrite(uint64 pa, int slot)
 int
 swapalloc(void)
 {
+  int slot = -1;
+  acquire(&swapslots_lk);
   // Search for a free slot starting from 1 (slot 0 is superblock)
   for (int i = 1; i < (int)sb_swap.size; i++) {
     int byte = i / 8;
     int bit = i % 8;
-    if ((swap_bitmap[byte] & (1 << bit)) == 0) {
-      swap_bitmap[byte] |= (1 << bit);
+    if ((swapslots[byte] & (1 << bit)) == 0) {
+      swapslots[byte] |= (1 << bit);
       freeswap--;
-      return i;
+      slot = i;
+      break;
     }
   }
-  return -1;  // No free slots
+  release(&swapslots_lk);
+  return slot;
 }
 
 // Free a swap slot
@@ -160,48 +175,50 @@ swapfree(int slot)
 {
   if (slot <= 0 || slot >= (int)sb_swap.size)
     panic("swapfree: invalid slot");
+  acquire(&swapslots_lk);
   int byte = slot / 8;
   int bit = slot % 8;
-  if ((swap_bitmap[byte] & (1 << bit)) == 0)
+  if ((swapslots[byte] & (1 << bit)) == 0)
     panic("swapfree: slot not allocated");
-  swap_bitmap[byte] &= ~(1 << bit);
+  swapslots[byte] &= ~(1 << bit);
   freeswap++;
+  release(&swapslots_lk);
 }
 
-// Add a page's VA to the process's FIFO queue (at tail)
+// Add a page's VA to the process's rss queue.
 void
 rssq_add(struct proc *p, uint64 va)
 {
-  struct rssq_entry *e = rssq_entries_alloc();
+  struct rssq *e = rssq_alloc();
   if (!e)
     panic("rssq_add: pool exhausted");
   
   e->va = va;
   e->next = 0;
   
-  if (p->rssq_tail) {
-    p->rssq_tail->next = e;
+  if (p->rssq_tl) {
+    p->rssq_tl->next = e;
   } else {
-    p->rssq_head = e;
+    p->rssq_hd = e;
   }
-  p->rssq_tail = e;
+  p->rssq_tl = e;
 }
 
-// Remove a specific page's VA from the process's FIFO queue
+// Remove a specific page's VA from the process's rss queue.
 void
 rssq_remove(struct proc *p, uint64 va)
 {
-  struct rssq_entry **pp = &p->rssq_head;
-  struct rssq_entry *prev = 0;
+  struct rssq **pp = &p->rssq_hd;
+  struct rssq *prev = 0;
   
   while (*pp) {
     if ((*pp)->va == va) {
-      struct rssq_entry *e = *pp;
+      struct rssq *e = *pp;
       *pp = e->next;
-      if (p->rssq_tail == e) {
-        p->rssq_tail = prev;
+      if (p->rssq_tl == e) {
+        p->rssq_tl = prev;
       }
-      rssq_entries_free(e);
+      rssq_free(e);
       return;
     }
     prev = *pp;
@@ -209,29 +226,29 @@ rssq_remove(struct proc *p, uint64 va)
   }
 }
 
-// Clear the entire FIFO queue (for freeproc)
+// Clear the entire rss queue.
 void
 rssq_clear(struct proc *p)
 {
-  struct rssq_entry *e = p->rssq_head;
+  struct rssq *e = p->rssq_hd;
   while (e) {
-    struct rssq_entry *next = e->next;
-    rssq_entries_free(e);
+    struct rssq *next = e->next;
+    rssq_free(e);
     e = next;
   }
-  p->rssq_head = p->rssq_tail = 0;
+  p->rssq_hd = p->rssq_tl = 0;
 }
 
-// Get victim VA from head (oldest page)
+// Get victim VA from the head of the rss queue (oldest page).
 uint64
 rssq_victim(struct proc *p)
 {
-  if (!p->rssq_head)
+  if (!p->rssq_hd)
     return -1;
-  return p->rssq_head->va;
+  return p->rssq_hd->va;
 }
 
-// Build FIFO queue by scanning pagetable (for fork child and exec)
+// Build the rss queue by scanning the pagetable (for fork child and exec).
 void
 build_rssq(struct proc *p)
 {
@@ -246,7 +263,7 @@ build_rssq(struct proc *p)
 
 // Swap out a page. Returns 0 on success, -1 on failure.
 // Note that this function can sleep.
-static int
+int
 swapout(struct proc *p, uint64 va)
 {
   pte_t *pte = walk(p->pagetable, va, 0);
@@ -256,7 +273,7 @@ swapout(struct proc *p, uint64 va)
   // Allocate a swap slot
   int slot = swapalloc();
   if (slot < 0)
-    return -1;  // Out of swap space
+    return -1;  // Out of swap slots.
   
   // Get physical address and write to swap
   uint64 pa = PTE2PA(*pte);
@@ -272,7 +289,7 @@ swapout(struct proc *p, uint64 va)
   // Flush TLB
   sfence_vma();
   
-  // Remove from FIFO queue
+  // Remove from the rss queue.
   rssq_remove(p, va);
   
   // Update stats
@@ -316,7 +333,7 @@ swapin(uint64 va)
   // Flush TLB
   sfence_vma();
   
-  // Add back to FIFO queue
+  // Add back to the rss queue.
   rssq_add(p, va);
   
   // Update stats

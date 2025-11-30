@@ -24,10 +24,11 @@ struct superblock_swap {
   uint size;  // size of swap image (in 4KiB) including superblock
 };
 
-// FIFO queue entry for per-process page tracking
-struct rssq_entry {
+#ifdef SWAP
+struct rssq {
   uint64 va;
-  struct rssq_entry *next;
+  struct rssq *next;
 };
+#endif
 
 extern struct superblock_swap sb_swap;

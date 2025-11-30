@@ -26,36 +26,38 @@ int slot = *pte >> 10;
 *pte = PA2PTE(pa) | (flags & 0x1E) | PTE_V;
 ```
 
-### 1.2 Per-Process FIFO Queue (`swap.h`, `proc.h`)
+### 1.2 Per-Process RSS Queue (`swap.h`, `proc.h`)
 
 ```c
 // swap.h - Queue node
-struct rssq_entry {
+struct rssq {
     uint64 va;
-    struct rssq_entry *next;
+    struct rssq *next;
 };
 
 // proc.h - Per-process queue pointers
-struct rssq_entry *rssq_head;  // Oldest (victim)
-struct rssq_entry *rssq_tail;  // Newest (O(1) append)
+struct rssq *rssq_hd;  // Oldest (victim)
+struct rssq *rssq_tl;  // Newest (O(1) append)
 ```
 
-### 1.3 Static Entry Pool (`swap.c`)
+### 1.3 Static RSS Queue Pool (`swap.c`)
 
 Using `kalloc()` for 16-byte entries wastes 4KB each. Instead, we pre-allocate a static pool:
 
 ```c
 #define NRSSQENTRY (NPROC * 400)  // 64 × 400 = 25,600 entries
-static struct rssq_entry rssq_pool[NRSSQENTRY];  // ~400KB in .bss
-static struct rssq_entry *rssq_freelist;
+static struct rssq rssq_pool[NRSSQENTRY];  // ~400KB in .bss
+static struct rssq *rssq_freelist;
+static struct spinlock rssq_freelist_lk;  // Protects rssq_freelist
 ```
 
-Initialized at boot via `rssq_pool_init()`. Allocation/free is O(1) freelist push/pop.
+Initialized at boot via `rssq_init()`. Allocation/free is O(1) freelist push/pop.
 
-### 1.4 Swap Slot Bitmap (`swap.c`)
+### 1.4 Swap Slots Bitmap (`swap.c`)
 
 ```c
-static char *swap_bitmap;  // One bit per slot
+static char *swapslots;  // One bit per slot
+static struct spinlock swapslots_lk;  // Protects swapslots and freeswap
 ```
 
 -   Slot 0 reserved (superblock), usable: 1 to `sb_swap.size - 1`
@@ -101,9 +103,9 @@ if (enforce_rss_quota(p) < 0)
 
 ### 2.4 FIFO Policy Implementation
 
--   **Add:** New resident pages appended to tail (`rssq_add`)
--   **Remove:** Specific VA removed on dealloc/swapout (`rssq_remove`)
--   **Victim:** Head of queue is oldest, selected for eviction (`rssq_victim`)
+-   **Add:** New resident pages appended to tail (`rssq_add`) using `rssq_alloc()`
+-   **Remove:** Specific VA removed on dealloc/swapout (`rssq_remove`) using `rssq_free()`
+-   **Victim:** Head of queue (`rssq_hd`) is oldest, selected for eviction (`rssq_victim`)
 -   **Rebuild:** After fork/exec, scan pagetable and rebuild queue (`build_rssq`)
 
 ### 2.5 Page Fault Discrimination
@@ -248,16 +250,14 @@ The guard page (`PTE_V=1, PTE_U=0`) is eligible for eviction. It remains in the 
 
 ## 4. RSS Counter Update Points
 
-| Event       | Location     | Updates                      |
-| ----------- | ------------ | ---------------------------- |
-| Heap grow   | `growproc()` | rss++, rssq_add              |
-| Heap shrink | `growproc()` | rss-- or nrss--, rssq_remove |
-| Lazy fault  | `vmfault()`  | rss++, rssq_add              |
-| Swapout     | `swapout()`  | rss--, nrss++, swapouts++    |
-| Swapin      | `swapin()`   | rss++, nrss--, swapins++     |
-| Page fault  | `usertrap()` | faults++                     |
-
-**Design decision:** Low-level VM functions (`uvmalloc`, `uvmunmap`) do NOT update counters. Higher-level callers (`growproc`, `vmfault`, `swapout/in`) handle stats.
+| Event       | Location     | Updates                        |
+| ----------- | ------------ | ------------------------------ |
+| Heap grow   | `growproc()` | rss++                          |
+| Heap shrink | `growproc()` | rss-- or nrss--                |
+| Lazy fault  | `vmfault()`  | rss++                          |
+| Swapout     | `swapout()`  | rss--, nrss++, swapouts++      |
+| Swapin      | `swapin()`   | rss++, nrss--, swapins++       |
+| Page fault  | `usertrap()` | faults++                       |
 
 ---
 
@@ -299,9 +299,9 @@ The guard page (`PTE_V=1, PTE_U=0`) is eligible for eviction. It remains in the 
 | File      | Key Changes                                                    |
 | --------- | -------------------------------------------------------------- |
 | `riscv.h` | `PTE_S` macro                                                  |
-| `swap.h`  | `struct rssq_entry`                                            |
-| `proc.h`  | `rssq_head/tail` in proc                                       |
-| `swap.c`  | Pool, bitmap, FIFO ops, swapout/in, enforce_quota              |
+| `swap.h`  | `struct rssq`                                                  |
+| `proc.h`  | `rssq_hd/tl` in proc                                           |
+| `swap.c`  | Pool, swapslots bitmap, rssq ops, swapout/in, enforce_quota    |
 | `vm.c`    | `uvmunmap` (PTE_S), `copyouteager`, `vmfault` (rssq_add)       |
 | `trap.c`  | Page fault handling, `enforce_rss_quota` call                  |
 | `proc.c`  | `freeproc`, `growproc`, `kfork` (lock fix), `kwait` (lock fix) |

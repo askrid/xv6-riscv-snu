@@ -71,6 +71,7 @@ void rssq_clear(struct proc *);
 uint64 rssq_victim(struct proc *);
 void build_rssq(struct proc *);
 uint64 swapin(uint64);
+int swapout(struct proc *, uint64);
 int enforce_rss_quota(struct proc *);
 #endif
 
