@@ -1,5 +1,5 @@
 CompileFlags:
   Add:
     - -DSNU
+    - -DSWAP
     - -I/home/askrid/repos/xv6-riscv-snu
-

@@ -3,6 +3,7 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "swap.h"
 #include "proc.h"
 #include "defs.h"
 
@@ -159,6 +160,9 @@ found:
 static void
 freeproc(struct proc *p)
 {
+#ifdef SWAP
+  rssq_clear(p);
+#endif
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
@@ -243,23 +247,40 @@ userinit(void)
 int
 growproc(int n)
 {
-  uint64 sz, oldsz;
+  uint64 sz;
   struct proc *p = myproc();
 
   sz = p->sz;
-  oldsz = sz;
   if(n > 0){
+#ifdef SWAP
+    uint64 oldsz = sz;
+#endif
     if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
-#ifdef SNU
-    p->rss.rss += (PGROUNDUP(sz) - PGROUNDUP(oldsz)) / PGSIZE;
+#ifdef SWAP
+    // Add new pages to FIFO and update rss
+    for(uint64 va = PGROUNDUP(oldsz); va < sz; va += PGSIZE){
+      rssq_add(p, va);
+      p->rss.rss++;
+    }
 #endif
   } else if(n < 0){
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
-#ifdef SNU
-    p->rss.rss -= (PGROUNDUP(oldsz) - PGROUNDUP(sz)) / PGSIZE;
+#ifdef SWAP
+    uint64 newsz = sz + n;  // n is negative
+    // Before freeing, count swapped pages and remove from FIFO
+    for(uint64 va = PGROUNDUP(newsz); va < sz; va += PGSIZE){
+      pte_t *pte = walk(p->pagetable, va, 0);
+      if(pte && (*pte & PTE_V)) {
+        rssq_remove(p, va);
+        p->rss.rss--;
+      } else if(pte && (*pte & PTE_S)) {
+        p->rss.nrss--;
+        // swap slot freed by uvmunmap
+      }
+    }
 #endif
+    sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
   p->sz = sz;
   return 0;
@@ -295,6 +316,9 @@ kfork(void)
   np->sz = p->sz;
 #ifdef SNU
   np->rss.rss = ncopied;
+#endif
+#ifdef SWAP
+  build_rssq(np);
 #endif
 
   // copy saved user registers.

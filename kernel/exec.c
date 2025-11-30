@@ -3,6 +3,7 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "swap.h"
 #include "proc.h"
 #include "defs.h"
 #include "elf.h"
@@ -102,7 +103,7 @@ kexec(char *path, char **argv)
     sp -= sp % 16; // riscv sp must be 16-byte aligned
     if(sp < stackbase)
       goto bad;
-    if(copyout(pagetable, sp, argv[argc], strlen(argv[argc]) + 1) < 0)
+    if(copyouteager(pagetable, sp, argv[argc], strlen(argv[argc]) + 1) < 0)
       goto bad;
     ustack[argc] = sp;
   }
@@ -113,7 +114,7 @@ kexec(char *path, char **argv)
   sp -= sp % 16;
   if(sp < stackbase)
     goto bad;
-  if(copyout(pagetable, sp, (char *)ustack, (argc+1)*sizeof(uint64)) < 0)
+  if(copyouteager(pagetable, sp, (char *)ustack, (argc+1)*sizeof(uint64)) < 0)
     goto bad;
 
   // a0 and a1 contain arguments to user main(argc, argv)
@@ -136,6 +137,10 @@ kexec(char *path, char **argv)
   proc_freepagetable(oldpagetable, oldsz);
 #ifdef SNU
   p->rss.rss = sz / PGSIZE;
+  p->rss.nrss = 0;
+#endif
+#ifdef SWAP
+  build_rssq(p);
 #endif
 
   return argc; // this ends up in a0, the first argument to main(argc, argv)

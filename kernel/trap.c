@@ -3,6 +3,7 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "swap.h"
 #include "proc.h"
 #include "defs.h"
 
@@ -68,11 +69,31 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+#ifdef SWAP
+  } else if(r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
+    // Page fault: 12=instruction, 13=load, 15=store
+    uint64 va = r_stval();
+    pte_t *pte = walk(p->pagetable, va, 0);
+    
+    if(pte && (*pte & PTE_S)) {
+      // Swapped page - bring it back
+      if(swapin(va) == 0) {
+        setkilled(p);
+      } else {
+        p->rss.faults++;
+      }
+    } else if((r_scause() == 15 || r_scause() == 13) &&
+              vmfault(p->pagetable, va, (r_scause() == 13)? 1 : 0) != 0) {
+      // Lazy allocation (only for load/store, not instruction)
+      p->rss.faults++;
+    }
+#else
   } else if((r_scause() == 15 || r_scause() == 13) &&
             vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
     // page fault on lazily-allocated page
 #ifdef SNU
     p->rss.faults++;
+#endif
 #endif
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
@@ -103,6 +124,13 @@ void
 prepare_return(void)
 {
   struct proc *p = myproc();
+
+#ifdef SWAP
+  // Enforce RSS quota before returning to user space
+  if (enforce_rss_quota(p) < 0) {
+    kexit(-1);
+  }
+#endif
 
   // we're about to switch the destination of traps from
   // kerneltrap() to usertrap(). because a trap from kernel

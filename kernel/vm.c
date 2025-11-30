@@ -5,6 +5,7 @@
 #include "riscv.h"
 #include "defs.h"
 #include "spinlock.h"
+#include "swap.h"
 #include "proc.h"
 #include "fs.h"
 
@@ -204,7 +205,16 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
-      continue;   
+      continue;
+#ifdef SWAP
+    if((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
+      // Swapped page - free the swap slot (caller handles nrss--)
+      int slot = *pte >> 10;
+      swapfree(slot);
+      *pte = 0;
+      continue;
+    }
+#endif
     if((*pte & PTE_V) == 0)  // has physical page been allocated?
       continue;
     if(do_free){
@@ -239,6 +249,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
+    // Note: rss++ and rssq_add are handled by caller (growproc, kexec, or kfork)
   }
   return newsz;
 }
@@ -311,6 +322,16 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       continue;   // page table entry hasn't been allocated
+#ifdef SWAP
+    if((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
+      // Swapped page - swap it in first so we can copy
+      // swapin updates parent's stats (rss++, nrss--, swapins++)
+      if(swapin(i) == 0)
+        goto err;
+      // Re-fetch PTE after swapin
+      pte = walk(old, i, 0);
+    }
+#endif
     if((*pte & PTE_V) == 0)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
@@ -352,6 +373,47 @@ uvmclear(pagetable_t pagetable, uint64 va)
 
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
+// This does not swap in or lazy allocate the destination user page,
+// assuming that it is already in the memory.
+// Return 0 on success, -1 on error.
+int
+copyouteager(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
+{
+  uint64 n, va0, pa0;
+  pte_t *pte;
+
+  while(len > 0){
+    va0 = PGROUNDDOWN(dstva);
+    if(va0 >= MAXVA)
+      return -1;
+  
+    pa0 = walkaddr(pagetable, va0);
+    if(pa0 == 0) {
+      return -1;
+    }
+
+    pte = walk(pagetable, va0, 0);
+    // forbid copyout over read-only user text pages.
+    if((*pte & PTE_W) == 0)
+      return -1;
+      
+    n = PGSIZE - (dstva - va0);
+    if(n > len)
+      n = len;
+    memmove((void *)(pa0 + (dstva - va0)), src, n);
+
+    len -= n;
+    src += n;
+    dstva = va0 + PGSIZE;
+  }
+  return 0;
+}
+
+// Copy from kernel to user.
+// Copy len bytes from src to virtual address dstva in a given page table.
+// This swaps in or lazy allocates the destination user page if not loaded.
+// Unlike the original xv6 copyout, this is never called when the pagetable
+// is not the current process's pagetable, i.e., in kexec().
 // Return 0 on success, -1 on error.
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
@@ -366,6 +428,14 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
+#ifdef SWAP
+      // Check if page is swapped out
+      pte = walk(pagetable, va0, 0);
+      if(pte && (*pte & PTE_S)) {
+        if((pa0 = swapin(va0)) == 0)
+          return -1;
+      } else
+#endif
       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
         return -1;
       }
@@ -395,11 +465,22 @@ int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
   uint64 n, va0, pa0;
+#ifdef SWAP
+  pte_t *pte;
+#endif
 
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
+#ifdef SWAP
+      // Check if page is swapped out
+      pte = walk(pagetable, va0, 0);
+      if(pte && (*pte & PTE_S)) {
+        if((pa0 = swapin(va0)) == 0)
+          return -1;
+      } else
+#endif
       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
         return -1;
       }
@@ -425,12 +506,24 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
   uint64 n, va0, pa0;
   int got_null = 0;
+#ifdef SWAP
+  pte_t *pte;
+#endif
 
   while(got_null == 0 && max > 0){
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
+    if(pa0 == 0) {
+#ifdef SWAP
+      // Check if page is swapped out
+      pte = walk(pagetable, va0, 0);
+      if(pte && (*pte & PTE_S)) {
+        if((pa0 = swapin(va0)) == 0)
+          return -1;
+      } else
+#endif
       return -1;
+    }
     n = PGSIZE - (srcva - va0);
     if(n > max)
       n = max;
@@ -485,6 +578,9 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   }
 #ifdef SNU
   p->rss.rss++;
+#endif
+#ifdef SWAP
+  rssq_add(p, va);
 #endif
   return mem;
 }
