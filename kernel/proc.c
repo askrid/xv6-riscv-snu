@@ -252,31 +252,35 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
-#ifdef SWAP
+#ifdef SNU
     uint64 oldsz = sz;
 #endif
     if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
-#ifdef SWAP
+#ifdef SNU
     // Add new pages to FIFO and update rss
     for(uint64 va = PGROUNDUP(oldsz); va < sz; va += PGSIZE){
-      rssq_add(p, va);
       p->rss.rss++;
+#ifdef SWAP
+      rssq_add(p, va);
+#endif
     }
 #endif
   } else if(n < 0){
-#ifdef SWAP
+#ifdef SNU
     uint64 newsz = sz + n;  // n is negative
     // Before freeing, count swapped pages and remove from FIFO
     for(uint64 va = PGROUNDUP(newsz); va < sz; va += PGSIZE){
       pte_t *pte = walk(p->pagetable, va, 0);
       if(pte && (*pte & PTE_V)) {
-        rssq_remove(p, va);
         p->rss.rss--;
+#ifdef SWAP
+        rssq_remove(p, va);
       } else if(pte && (*pte & PTE_S)) {
         p->rss.nrss--;
-        // swap slot freed by uvmunmap
+        // swap slot will be freed by uvmunmap() in uvmdealloc()
+#endif
       }
     }
 #endif
