@@ -84,7 +84,7 @@ usertrap(void)
       }
     } else if((r_scause() == 15 || r_scause() == 13) &&
               vmfault(p->pagetable, va, (r_scause() == 13)? 1 : 0) != 0) {
-      // Lazy allocation (only for load/store, not instruction)
+    // page fault on lazily-allocated page
       p->rss.faults++;
     } else {
       // Invalid memory access

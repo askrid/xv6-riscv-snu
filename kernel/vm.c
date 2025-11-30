@@ -142,7 +142,9 @@ walkaddr(pagetable_t pagetable, uint64 va)
   return pa;
 }
 
-// Same as walk() but don't panic when va >= MAXVA.
+// Same as walk() without allocating, but don't panic when va >= MAXVA.
+// Returns 0 if the va is out of range or the page is not mapped.
+// Otherwise, returns the PTE.
 pte_t *
 walkpte(pagetable_t pagetable, uint64 va)
 {
@@ -221,7 +223,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       continue;
 #ifdef SWAP
     if((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
-      // Swapped page - free the swap slot (caller handles nrss--)
+      // Swapped page is freed.
+      // Note that nrss-- is handled by callers (growproc)
       int slot = *pte >> 10;
       swapfree(slot);
       *pte = 0;
@@ -262,7 +265,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
-    // Note: rss++ and rssq_add are handled by caller (growproc, kexec, or kfork)
+    // Note that rss++ and rssq_add are handled by callers (growproc, kexec, or kfork)
   }
   return newsz;
 }
@@ -319,7 +322,7 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // its memory into a child's page table.
 // Copies both the page table and the
 // physical memory.
-// returns 0 on success, -1 on failure.
+// returns the number of pages copied on success, -1 on failure.
 // frees any allocated pages on failure.
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
@@ -337,11 +340,10 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue;   // page table entry hasn't been allocated
 #ifdef SWAP
     if((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
-      // Swapped page - swap it in first so we can copy
-      // swapin updates parent's stats (rss++, nrss--, swapins++)
+      // Swapped page is paged in before copying.
       if(swapin(i) == 0)
         goto err;
-      // Re-fetch PTE after swapin
+      // Refetch the PTE after swapin.
       pte = walk(old, i, 0);
     }
 #endif

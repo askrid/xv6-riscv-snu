@@ -259,7 +259,7 @@ growproc(int n)
       return -1;
     }
 #ifdef SNU
-    // Add new pages to FIFO and update rss
+    // Update rss and add new pages to the queue.
     for(uint64 va = PGROUNDUP(oldsz); va < sz; va += PGSIZE){
       p->rss.rss++;
 #ifdef SWAP
@@ -270,7 +270,8 @@ growproc(int n)
   } else if(n < 0){
 #ifdef SNU
     uint64 newsz = sz + n;  // n is negative
-    // Before freeing, count swapped pages and remove from FIFO
+    // Before freeing, count swapped pages and remove from the queue.
+    // This does not modify the pagetable.
     for(uint64 va = PGROUNDUP(newsz); va < sz; va += PGSIZE){
       pte_t *pte = walk(p->pagetable, va, 0);
       if(pte && (*pte & PTE_V)) {
@@ -279,7 +280,6 @@ growproc(int n)
         rssq_remove(p, va);
       } else if(pte && (*pte & PTE_S)) {
         p->rss.nrss--;
-        // swap slot will be freed by uvmunmap() in uvmdealloc()
 #endif
       }
     }
