@@ -408,6 +408,9 @@ swapin(uint64 va)
   // Restore PTE: set V, clear S, store PA, restore flags
   uint flags = *pte & (PTE_R | PTE_W | PTE_X | PTE_U);
   *pte = PA2PTE(mem) | flags | PTE_V;
+#ifdef BONUS
+  *pte |= PTE_A;
+#endif
   
   // Flush TLB
   sfence_vma();
