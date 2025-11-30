@@ -238,21 +238,28 @@ userinit(void)
   release(&p->lock);
 }
 
-// Shrink user memory by n bytes.
+// Grow or shrink user memory by n bytes.
 // Return 0 on success, -1 on failure.
 int
 growproc(int n)
 {
-  uint64 sz;
+  uint64 sz, oldsz;
   struct proc *p = myproc();
 
   sz = p->sz;
+  oldsz = sz;
   if(n > 0){
     if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
+#ifdef SNU
+    p->rss.rss += (PGROUNDUP(sz) - PGROUNDUP(oldsz)) / PGSIZE;
+#endif
   } else if(n < 0){
     sz = uvmdealloc(p->pagetable, sz, sz + n);
+#ifdef SNU
+    p->rss.rss -= (PGROUNDUP(oldsz) - PGROUNDUP(sz)) / PGSIZE;
+#endif
   }
   p->sz = sz;
   return 0;

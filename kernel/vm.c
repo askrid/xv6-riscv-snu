@@ -198,9 +198,6 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
   uint64 a;
   pte_t *pte;
-#ifdef SNU
-  struct proc *p = myproc();
-#endif
 
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
@@ -210,10 +207,6 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       continue;   
     if((*pte & PTE_V) == 0)  // has physical page been allocated?
       continue;
-#ifdef SNU
-    if(p && p->pagetable == pagetable)
-      p->rss.rss--;
-#endif
     if(do_free){
       uint64 pa = PTE2PA(*pte);
       kfree((void*)pa);
@@ -229,9 +222,6 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 {
   char *mem;
   uint64 a;
-#ifdef SNU
-  struct proc *p = myproc();
-#endif
 
   if(newsz < oldsz)
     return oldsz;
@@ -249,10 +239,6 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
-#ifdef SNU
-    if(p && p->pagetable == pagetable)
-      p->rss.rss++;
-#endif
   }
   return newsz;
 }
