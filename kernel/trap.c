@@ -73,7 +73,7 @@ usertrap(void)
   } else if(r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
     // Page fault: 12=instruction, 13=load, 15=store
     uint64 va = r_stval();
-    pte_t *pte = walk(p->pagetable, va, 0);
+    pte_t *pte = walkpte(p->pagetable, va);
     
     if(pte && (*pte & PTE_S)) {
       // Swapped page - bring it back
@@ -86,6 +86,11 @@ usertrap(void)
               vmfault(p->pagetable, va, (r_scause() == 13)? 1 : 0) != 0) {
       // Lazy allocation (only for load/store, not instruction)
       p->rss.faults++;
+    } else {
+      // Invalid memory access
+      printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+      printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      setkilled(p);
     }
 #else
   } else if((r_scause() == 15 || r_scause() == 13) &&

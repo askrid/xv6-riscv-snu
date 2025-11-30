@@ -142,6 +142,19 @@ walkaddr(pagetable_t pagetable, uint64 va)
   return pa;
 }
 
+// Same as walk() but don't panic when va >= MAXVA.
+pte_t *
+walkpte(pagetable_t pagetable, uint64 va)
+{
+  if(va >= MAXVA)
+    return 0;
+
+  pte_t *pte = walk(pagetable, va, 0);
+  if(pte == 0)
+    return 0;
+  return pte;
+}
+
 // Create PTEs for virtual addresses starting at va that refer to
 // physical addresses starting at pa.
 // va and size MUST be page-aligned.
@@ -430,7 +443,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     if(pa0 == 0) {
 #ifdef SWAP
       // Check if page is swapped out
-      pte = walk(pagetable, va0, 0);
+      pte = walkpte(pagetable, va0);
       if(pte && (*pte & PTE_S)) {
         if((pa0 = swapin(va0)) == 0)
           return -1;
@@ -475,7 +488,7 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
     if(pa0 == 0) {
 #ifdef SWAP
       // Check if page is swapped out
-      pte = walk(pagetable, va0, 0);
+      pte = walkpte(pagetable, va0);
       if(pte && (*pte & PTE_S)) {
         if((pa0 = swapin(va0)) == 0)
           return -1;
@@ -516,7 +529,7 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     if(pa0 == 0) {
 #ifdef SWAP
       // Check if page is swapped out
-      pte = walk(pagetable, va0, 0);
+      pte = walkpte(pagetable, va0);
       if(pte && (*pte & PTE_S)) {
         if((pa0 = swapin(va0)) == 0)
           return -1;
