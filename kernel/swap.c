@@ -39,7 +39,6 @@ static struct rssq_entry *rssq_freelist;
 // Swap slot bitmap - track which slots are in use
 // Slot 0 is reserved for superblock, usable slots are 1 to sb_swap.size-1
 static char *swap_bitmap;
-static int swap_bitmap_size;
 #endif
 
 static inline void
@@ -100,10 +99,7 @@ swapinit(int dev)
   rssq_entries_init();
   
   // Allocate and initialize swap bitmap
-  // Each byte tracks 8 slots, round up
-  swap_bitmap_size = (sb_swap.size + 7) / 8;
-  swap_bitmap = kalloc();
-  if (swap_bitmap == 0)
+  if ((swap_bitmap = kalloc()) == 0)
     panic("swapinit: cannot allocate swap bitmap");
   memset(swap_bitmap, 0, PGSIZE);
   // Mark slot 0 as used (superblock)
