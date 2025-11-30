@@ -87,6 +87,7 @@ rssq_free(struct rssq *e)
   e->next = rssq_freelist;
 #ifdef BONUS
   e->prev = 0; // Treat as singly-linked list in the freelist.
+  e->freq = 0;
 #endif
   rssq_freelist = e;
   release(&rssq_freelist_lk);
@@ -200,6 +201,7 @@ rssq_add(struct proc *p, uint64 va)
   e->va = va;
 
 #ifdef BONUS
+  e->freq = 0;  // New pages start with no frequency history
   // New entry becomes clock's prev.
   if (p->rssq_clock == 0) {
     e->next = e;
@@ -300,25 +302,55 @@ uint64
 rssq_victim(struct proc *p)
 {
 #ifdef BONUS
-  // Second chance
+  // Second chance with frequency counter
   if (p->rssq_clock == 0)
     return -1;
   
   struct rssq *start = p->rssq_clock;
+  struct rssq *best_victim = 0;
+  uint8 best_freq = 255;
+  
+  // Scan for victim: prefer A=0 pages with lowest freq
   do {
     pte_t *pte = walk(p->pagetable, p->rssq_clock->va, 0);
     if (pte && (*pte & PTE_V)) {
       if (*pte & PTE_A) {
+        // Page accessed: clear A, increment freq, give second chance
         *pte &= ~PTE_A;
+        if (p->rssq_clock->freq < 255)
+          p->rssq_clock->freq++;
       } else {
-        return p->rssq_clock->va;
+        // Page not accessed: candidate for eviction
+        if (p->rssq_clock->freq < best_freq) {
+          best_freq = p->rssq_clock->freq;
+          best_victim = p->rssq_clock;
+        }
       }
     }
     p->rssq_clock = p->rssq_clock->next;
   } while (p->rssq_clock != start);
   
-  // All pages had A bit set; return the current clock position.
-  return p->rssq_clock->va;
+  // If found a victim with A=0, use it
+  if (best_victim) {
+    p->rssq_clock = best_victim;
+    return best_victim->va;
+  }
+  
+  // All pages had A bit set - apply decay and pick lowest freq
+  best_freq = 255;
+  best_victim = p->rssq_clock;
+  do {
+    // Decay: right-shift to forget old history
+    p->rssq_clock->freq >>= 1;
+    if (p->rssq_clock->freq < best_freq) {
+      best_freq = p->rssq_clock->freq;
+      best_victim = p->rssq_clock;
+    }
+    p->rssq_clock = p->rssq_clock->next;
+  } while (p->rssq_clock != start);
+  
+  p->rssq_clock = best_victim;
+  return best_victim->va;
 #else
   // FIFO
   if (!p->rssq_hd)

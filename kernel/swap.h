@@ -30,6 +30,7 @@ struct rssq {
   struct rssq *next;
 #ifdef BONUS
   struct rssq *prev;
+  uint8 freq;  // Frequency counter for enhanced second chance
 #endif
 };
 #endif
