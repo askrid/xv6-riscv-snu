@@ -83,7 +83,11 @@ static void
 rssq_free(struct rssq *e)
 {
   acquire(&rssq_freelist_lk);
+  e->va = 0;
   e->next = rssq_freelist;
+#ifdef BONUS
+  e->prev = 0; // Treat as singly-linked list in the freelist.
+#endif
   rssq_freelist = e;
   release(&rssq_freelist_lk);
 }
@@ -194,20 +198,56 @@ rssq_add(struct proc *p, uint64 va)
     panic("rssq_add: pool exhausted");
   
   e->va = va;
+
+#ifdef BONUS
+  // New entry becomes clock's prev.
+  if (p->rssq_clock == 0) {
+    e->next = e;
+    e->prev = e;
+    p->rssq_clock = e;
+  } else {
+    e->next = p->rssq_clock;
+    e->prev = p->rssq_clock->prev;
+    p->rssq_clock->prev->next = e;
+    p->rssq_clock->prev = e;
+  }
+#else
+  // New entry becomes tail.
   e->next = 0;
-  
   if (p->rssq_tl) {
     p->rssq_tl->next = e;
   } else {
     p->rssq_hd = e;
   }
   p->rssq_tl = e;
+#endif
 }
 
 // Remove a specific page's VA from the process's rss queue.
 void
 rssq_remove(struct proc *p, uint64 va)
 {
+#ifdef BONUS
+  if (p->rssq_clock == 0)
+    return;
+
+  struct rssq *cur = p->rssq_clock;
+  do {
+    if (cur->va == va) {
+      if (cur->next == cur) { // Only one entry in the queue
+        p->rssq_clock = 0;
+      } else {
+        cur->prev->next = cur->next;
+        cur->next->prev = cur->prev;
+        if (p->rssq_clock == cur) // Proceed clock if removed
+          p->rssq_clock = cur->next;
+      }
+      rssq_free(cur);
+      return;
+    }
+    cur = cur->next;
+  } while (cur != p->rssq_clock);
+#else
   struct rssq **pp = &p->rssq_hd;
   struct rssq *prev = 0;
   
@@ -224,12 +264,27 @@ rssq_remove(struct proc *p, uint64 va)
     prev = *pp;
     pp = &(*pp)->next;
   }
+#endif
 }
 
 // Clear the entire rss queue.
 void
 rssq_clear(struct proc *p)
 {
+#ifdef BONUS
+  if (p->rssq_clock == 0)
+    return;
+  
+  struct rssq *start = p->rssq_clock;
+  struct rssq *cur = start;
+  do {
+    struct rssq *next = cur->next;
+    rssq_free(cur);
+    cur = next;
+  } while (cur != start);
+  
+  p->rssq_clock = 0;
+#else
   struct rssq *e = p->rssq_hd;
   while (e) {
     struct rssq *next = e->next;
@@ -237,15 +292,39 @@ rssq_clear(struct proc *p)
     e = next;
   }
   p->rssq_hd = p->rssq_tl = 0;
+#endif
 }
 
 // Get victim VA from the head of the rss queue (oldest page).
 uint64
 rssq_victim(struct proc *p)
 {
+#ifdef BONUS
+  // Second chance
+  if (p->rssq_clock == 0)
+    return -1;
+  
+  struct rssq *start = p->rssq_clock;
+  do {
+    pte_t *pte = walk(p->pagetable, p->rssq_clock->va, 0);
+    if (pte && (*pte & PTE_V)) {
+      if (*pte & PTE_A) {
+        *pte &= ~PTE_A;
+      } else {
+        return p->rssq_clock->va;
+      }
+    }
+    p->rssq_clock = p->rssq_clock->next;
+  } while (p->rssq_clock != start);
+  
+  // All pages had A bit set; return the current clock position.
+  return p->rssq_clock->va;
+#else
+  // FIFO
   if (!p->rssq_hd)
     return -1;
   return p->rssq_hd->va;
+#endif
 }
 
 // Build the rss queue by scanning the pagetable (for fork child and exec).

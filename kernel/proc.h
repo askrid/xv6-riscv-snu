@@ -122,7 +122,11 @@ struct proc {
   struct rss_stats rss; // Per-process paging statistics
 #endif
 #ifdef SWAP
+#ifdef BONUS
+  struct rssq *rssq_clock; // Clock hand for circular queue
+#else
   struct rssq *rssq_hd; // FIFO queue head (oldest page)
   struct rssq *rssq_tl; // FIFO queue tail (newest page)
+#endif
 #endif
 };

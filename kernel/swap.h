@@ -28,6 +28,9 @@ struct superblock_swap {
 struct rssq {
   uint64 va;
   struct rssq *next;
+#ifdef BONUS
+  struct rssq *prev;
+#endif
 };
 #endif
 

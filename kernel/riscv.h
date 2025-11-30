@@ -360,6 +360,9 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define PTE_W (1L << 2)
 #define PTE_X (1L << 3)
 #define PTE_U (1L << 4) // user can access
+#ifdef BONUS
+#define PTE_A (1L << 6) // accessed (hardware-managed)
+#endif
 #ifdef SWAP
 #define PTE_S (1L << 9) // swapped out (RSW bit)
 #endif
