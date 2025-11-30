@@ -308,15 +308,24 @@ kfork(void)
   }
 
   // Copy user memory from parent to child.
+#ifdef SWAP
+  release(&np->lock); // Release before uvmcopy because uvmcopy can sleep during swap-in.
+#endif
 #ifdef SNU
   if((ncopied = uvmcopy(p->pagetable, np->pagetable, p->sz)) < 0){
 #else
   if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
 #endif
+#ifdef SWAP
+    acquire(&np->lock);
+#endif
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+#ifdef SWAP
+  acquire(&np->lock);
+#endif
   np->sz = p->sz;
 #ifdef SNU
   np->rss.rss = ncopied;
@@ -422,6 +431,9 @@ kwait(uint64 addr)
   struct proc *pp;
   int havekids, pid;
   struct proc *p = myproc();
+#ifdef SWAP
+  int xstate;
+#endif
 
   acquire(&wait_lock);
 
@@ -437,6 +449,18 @@ kwait(uint64 addr)
         if(pp->state == ZOMBIE){
           // Found one.
           pid = pp->pid;
+#ifdef SWAP
+          // Copy xstate locally, release locks before copyout (can sleep via swapin)
+          xstate = pp->xstate;
+          freeproc(pp);
+          release(&pp->lock);
+          release(&wait_lock);
+          if(addr != 0 && copyout(p->pagetable, addr, (char *)&xstate,
+                                  sizeof(xstate)) < 0) {
+            return -1;
+          }
+          return pid;
+#else
           if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
                                   sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
@@ -447,6 +471,7 @@ kwait(uint64 addr)
           release(&pp->lock);
           release(&wait_lock);
           return pid;
+#endif
         }
         release(&pp->lock);
       }

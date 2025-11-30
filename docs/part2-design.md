@@ -143,7 +143,80 @@ if (pte && (*pte & PTE_S)) {
 
 **Solution:** `uvmcopy()` detects `PTE_S` and calls `swapin()` before copying. Parent's stats updated accordingly.
 
-### 3.3 uvmunmap and Swapped Pages
+### 3.3 Spinlock and Sleep Invariant
+
+**The Principle:** When `sleep()` is called:
+
+1. It acquires `p->lock` (noff++)
+2. Releases the lock passed as argument (noff--)
+3. Calls `sched()` which **requires noff == 1**
+
+If ANY other spinlock is held when entering a code path that might sleep (disk I/O via `swapin`/`swapout`/`bread`/`bwrite`), `sched()` will panic because noff > 1.
+
+**Why noff == 1?** To prevent deadlocks. If a process could sleep while holding multiple locks, circular wait scenarios become possible. By requiring exactly one lock (the process lock) when sleeping, xv6 ensures no deadlocks.
+
+**Rule:** Never hold spinlocks when calling functions that might do disk I/O.
+
+### 3.4 Lock Ordering in fork() (`kfork`)
+
+**Problem:** `uvmcopy()` can call `swapin()` which performs disk I/O and can sleep. If `kfork()` holds `np->lock` (child's lock) during `uvmcopy()`, the sleep path leads to:
+
+```
+kfork(): acquire(&np->lock)                    → noff = 1
+uvmcopy() → swapin() → swapread() → bread()
+  → virtio_disk_rw(): acquire(&vdisk_lock)     → noff = 2
+  → sleep(b, &vdisk_lock):
+      acquire(&p->lock)                        → noff = 3
+      release(&vdisk_lock)                     → noff = 2
+      sched()                                  → PANIC "sched locks" (noff != 1)
+```
+
+The `sleep()` function releases the lock it's sleeping on (`vdisk_lock`), but `np->lock` is still held. Since `sched()` requires exactly one lock held (`noff == 1`), it panics.
+
+**Solution:** Release `np->lock` before `uvmcopy()`, reacquire after.
+
+**Safety:** The child is in `USED` state (not `RUNNABLE`), so no other code will access it during this window.
+
+### 3.5 Lock Ordering in wait() (`kwait`)
+
+**Problem:** `kwait()` holds `wait_lock` + `pp->lock` when calling `copyout()` to write the child's exit status to the user buffer. If that buffer page is swapped out, `copyout()` → `swapin()` → disk I/O → sleep → panic.
+
+**Solution:** Copy `xstate` to a local variable while holding locks, release both locks, then `copyout()`:
+
+```c
+pid = pp->pid;
+xstate = pp->xstate;  // Copy locally
+freeproc(pp);
+release(&pp->lock);
+release(&wait_lock);
+// Now safe to copyout (no spinlocks held)
+if(addr != 0 && copyout(..., &xstate, ...) < 0)
+    return -1;
+return pid;
+```
+
+**Safety:** The zombie child is already freed (`state = UNUSED`), data is in local variables.
+
+### 3.6 Lock Ordering in Pipes (`piperead`/`pipewrite`)
+
+**Problem:** Pipe operations hold `pi->lock` while calling `copyout()`/`copyin()`. If user buffer pages are swapped out, the same panic occurs.
+
+**Solution:** Release `pi->lock` before copy operations, reacquire after:
+
+```c
+// piperead: release lock before copyout
+ch = pi->data[pi->nread++ % PIPESIZE];
+release(&pi->lock);
+if(copyout(pr->pagetable, addr + i, &ch, 1) == -1) {
+    acquire(&pi->lock);
+    break;
+}
+acquire(&pi->lock);
+```
+
+For `pipewrite`, must re-check conditions after reacquiring lock (pipe may have been closed or filled).
+
+### 3.7 uvmunmap and Swapped Pages
 
 **Problem:** When freeing address space (exit, exec, sbrk shrink), swapped pages must release their slots.
 
@@ -156,7 +229,7 @@ if ((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
 }
 ```
 
-### 3.4 rss_stat Self-Swap
+### 3.8 rss_stat Self-Swap
 
 **Problem:** `copyout()` to user buffer may trigger swapout, changing stats mid-syscall.
 
@@ -167,7 +240,7 @@ struct rss_stats snapshot = p->rss;
 copyout(..., &snapshot, ...);
 ```
 
-### 3.5 Stack Guard Page
+### 3.9 Stack Guard Page
 
 The guard page (`PTE_V=1, PTE_U=0`) is eligible for eviction. It remains in the FIFO queue and can be swapped normally.
 
@@ -195,6 +268,12 @@ The guard page (`PTE_V=1, PTE_U=0`) is eligible for eviction. It remains in the 
 -   Parent: swapins may occur in `uvmcopy()`
 -   Child: fresh stats (quota=DEFAULT, rss=ncopied, nrss=0, faults/swapins/swapouts=0)
 -   Child FIFO: built via `build_rssq()` after copy
+-   **Lock ordering:** Must release `np->lock` before `uvmcopy()` to avoid panic (see §3.4)
+
+### wait()
+
+-   **Lock ordering:** Must release `wait_lock` + `pp->lock` before `copyout()` to user buffer (see §3.5)
+-   Copy exit status to local variable before releasing locks
 
 ### exec()
 
@@ -217,14 +296,15 @@ The guard page (`PTE_V=1, PTE_U=0`) is eligible for eviction. It remains in the 
 
 ## 7. Files Modified Summary
 
-| File      | Key Changes                                               |
-| --------- | --------------------------------------------------------- |
-| `riscv.h` | `PTE_S` macro                                             |
-| `swap.h`  | `struct rssq_entry`                                       |
-| `proc.h`  | `rssq_head/tail` in proc                                  |
-| `swap.c`  | Pool, bitmap, FIFO ops, swapout/in, enforce_quota         |
-| `vm.c`    | `uvmunmap` (PTE_S), `copyouteager`, `vmfault` (rssq_add)  |
-| `trap.c`  | Page fault handling, `enforce_rss_quota` call             |
-| `proc.c`  | `freeproc` (rssq_clear), `growproc`, `kfork` (build_rssq) |
-| `exec.c`  | `copyouteager`, stats preservation, `build_rssq`          |
-| `defs.h`  | Function declarations                                     |
+| File      | Key Changes                                                    |
+| --------- | -------------------------------------------------------------- |
+| `riscv.h` | `PTE_S` macro                                                  |
+| `swap.h`  | `struct rssq_entry`                                            |
+| `proc.h`  | `rssq_head/tail` in proc                                       |
+| `swap.c`  | Pool, bitmap, FIFO ops, swapout/in, enforce_quota              |
+| `vm.c`    | `uvmunmap` (PTE_S), `copyouteager`, `vmfault` (rssq_add)       |
+| `trap.c`  | Page fault handling, `enforce_rss_quota` call                  |
+| `proc.c`  | `freeproc`, `growproc`, `kfork` (lock fix), `kwait` (lock fix) |
+| `pipe.c`  | `piperead`/`pipewrite` (release lock around copyin/copyout)    |
+| `exec.c`  | `copyouteager`, stats preservation, `build_rssq`               |
+| `defs.h`  | Function declarations                                          |

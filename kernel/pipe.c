@@ -90,8 +90,27 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
       sleep(&pi->nwrite, &pi->lock);
     } else {
       char ch;
+#ifdef SWAP
+      // Release lock before copyin since it can sleep (swapin)
+      release(&pi->lock);
+      if(copyin(pr->pagetable, &ch, addr + i, 1) == -1) {
+        acquire(&pi->lock);
+        break;
+      }
+      acquire(&pi->lock);
+      // Re-check conditions after reacquiring lock
+      if(pi->readopen == 0 || killed(pr)){
+        release(&pi->lock);
+        return -1;
+      }
+      if(pi->nwrite == pi->nread + PIPESIZE){
+        // Buffer became full while lock was released, go back to wait
+        continue;
+      }
+#else
       if(copyin(pr->pagetable, &ch, addr + i, 1) == -1)
         break;
+#endif
       pi->data[pi->nwrite++ % PIPESIZE] = ch;
       i++;
     }
@@ -121,8 +140,18 @@ piperead(struct pipe *pi, uint64 addr, int n)
     if(pi->nread == pi->nwrite)
       break;
     ch = pi->data[pi->nread++ % PIPESIZE];
+#ifdef SWAP
+    // Release lock before copyout since it can sleep (swapin)
+    release(&pi->lock);
+    if(copyout(pr->pagetable, addr + i, &ch, 1) == -1) {
+      acquire(&pi->lock);
+      break;
+    }
+    acquire(&pi->lock);
+#else
     if(copyout(pr->pagetable, addr + i, &ch, 1) == -1)
       break;
+#endif
   }
   wakeup(&pi->nwrite);  //DOC: piperead-wakeup
   release(&pi->lock);

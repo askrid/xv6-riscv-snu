@@ -249,6 +249,7 @@ build_rssq(struct proc *p)
 }
 
 // Swap out a page. Returns 0 on success, -1 on failure.
+// Note that this function can sleep.
 static int
 swapout(struct proc *p, uint64 va)
 {
@@ -287,6 +288,7 @@ swapout(struct proc *p, uint64 va)
 }
 
 // Swap in a page. Returns physical address on success, 0 on failure.
+// Note that this function can sleep.
 uint64
 swapin(uint64 va)
 {
