@@ -1,0 +1,487 @@
+\documentclass[10pt,conference]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{float}
+
+% Code listing style
+\lstset{
+    language=C,
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{blue}\bfseries,
+    commentstyle=\color{gray}\itshape,
+    stringstyle=\color{orange},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    numbersep=5pt,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!5},
+    captionpos=b,
+    tabsize=4,
+    showstringspaces=false
+}
+
+\title{Per-Process Paging in xv6-riscv:\\Design and Implementation}
+
+\author{
+\IEEEauthorblockN{Student ID: XXXXXXXX}
+\IEEEauthorblockA{
+Department of Computer Science and Engineering\\
+Seoul National University\\
+4190.307 Operating Systems, Fall 2025
+}
+}
+
+\begin{document}
+
+\maketit32
+
+\begin{abstract}
+This document describes the design and implementation of per-process paging with RSS (Resident Set Size) quota enforcement in xv6-riscv. The implementation enables processes to operate with limited physical memory by swapping excess pages to a disk-backed swap device. We present the core data structures for tracking resident pages, the FIFO baseline replacement policy, and an enhanced clock-based policy with frequency tracking and thrash mitigation for the bonus component. Key challenges including lock ordering constraints with sleeping disk I/O and various corner cases in system calls are addressed.
+\end{abstract}
+
+%==============================================================================
+\section{Introduction}
+%==============================================================================
+
+Per-process paging enforces a limit on the physical memory each process may consume. When a process exceeds its RSS quota, the kernel evicts pages to a swap device; subsequent accesses to evicted pages trigger page faults that bring the data back from swap. This mechanism enables memory overcommitment and provides isolation between processes competing for physical memory.
+
+The xv6-riscv operating system runs on the Sv39 RISC-V architecture with 39-bit virtual addresses and a three-level page table. Page faults are signaled via the \texttt{scause} register (values 12, 13, 15 for instruction, load, and store faults respectively), with the faulting virtual address available in \texttt{stval}.
+
+This implementation consists of three main parts:
+\begin{enumerate}
+    \item \textbf{RSS Accounting:} System calls to set, get, and report per-process paging statistics.
+    \item \textbf{FIFO Replacement:} Baseline swap-out/swap-in with first-in-first-out victim selection.
+    \item \textbf{Enhanced Clock Policy (Bonus):} Second-chance algorithm with frequency counters and thrash mitigation.
+\end{enumerate}
+
+%==============================================================================
+\section{Data Structures}
+%==============================================================================
+
+\subsection{PTE Encoding for Swapped Pages}
+
+We repurpose RSW bit 9 (reserved for supervisor software) as \texttt{PTE\_S} to mark swapped-out pages in \texttt{riscv.h}:
+
+\begin{lstlisting}[caption={Swapped page PTE flag}]
+#define PTE_S (1L << 9)
+\end{lstlisting}
+
+The swapped PTE layout stores:
+\begin{itemize}
+    \item \texttt{PTE\_V = 0}: Invalid to MMU, triggers page fault
+    \item \texttt{PTE\_S = 1}: Software flag indicating page is in swap
+    \item Bits 10--53: Swap slot number (up to $2^{44}$ slots)
+    \item Bits 1--4: Original R/W/X/U permission flags (preserved for restoration)
+\end{itemize}
+
+Encoding and decoding are performed as follows:
+\begin{lstlisting}[caption={PTE swap encoding/decoding}]
+// Encode: store slot, preserve flags
+*pte = ((uint64)slot << 10) 
+     | (*pte & 0x1E) | PTE_S;
+
+// Decode: extract slot
+int slot = *pte >> 10;
+*pte = PA2PTE(pa) | (*pte & 0x1E) | PTE_V;
+\end{lstlisting}
+
+\subsection{Per-Process RSS Queue}
+
+Each process maintains a queue of its resident user pages for victim selection.
+
+\subsubsection{Basic FIFO Structure}
+
+\begin{lstlisting}[caption={FIFO queue node (swap.h)}]
+struct rssq {
+    uint64 va;           // Virtual address
+    struct rssq *next;   // Next in queue
+};
+\end{lstlisting}
+
+The process structure contains head and tail pointers:
+\begin{lstlisting}[caption={Per-process queue pointers (proc.h)}]
+struct rssq *rssq_hd;  // Oldest (victim)
+struct rssq *rssq_tl;  // Newest (O(1) append)
+\end{lstlisting}
+
+\subsubsection{Enhanced Circular Deque (Bonus)}
+
+For the enhanced replacement policy, we use a doubly-linked circular queue:
+
+\begin{lstlisting}[caption={Enhanced queue node (swap.h, BONUS)}]
+struct rssq {
+    uint64 va;
+    struct rssq *next;
+    struct rssq *prev;   // Back pointer
+    uint8 freq;          // Frequency counter
+};
+\end{lstlisting}
+
+Additional per-process state for clock hand and thrash detection:
+\begin{lstlisting}[caption={Clock hand and thrash detection state (proc.h, BONUS)}]
+struct rssq *rssq_clock;  // Clock hand
+#define EVICT_HISTSIZE 16
+uint64 evict_hist[EVICT_HISTSIZE];
+int evict_idx;
+\end{lstlisting}
+
+\subsection{Static RSS Queue Pool}
+
+Using \texttt{kalloc()} for 16-byte queue entries would waste 4KB per entry. Instead, we pre-allocate a static pool in the BSS segment:
+
+\begin{lstlisting}[caption={Static pool allocation (swap.c)}]
+#define NRSSQENTRY (NPROC * 400)  // 25,600
+static struct rssq rssq_pool[NRSSQENTRY];
+static struct rssq *rssq_freelist;
+static struct spinlock rssq_freelist_lk;
+\end{lstlisting}
+
+This provides approximately 400KB of pre-allocated entries with O(1) allocation and deallocation via freelist operations.
+
+\subsection{Swap Slots Management}
+
+The swap device is partitioned into fixed-size 4KB slots. Slot 0 contains the superblock (magic number and device size); slots 1 through $n-1$ are available for page storage. We use a bitmap for O(1) per-bit allocation tracking.
+
+\subsubsection{Bitmap Data Structure}
+
+\begin{lstlisting}[caption={Swap slots tracking (swap.c)}]
+static char *swapslots;  // Bitmap: 1 bit per slot
+static struct spinlock swapslots_lk;
+\end{lstlisting}
+
+The bitmap is allocated as a single 4KB page via \texttt{kalloc()}, providing capacity for $4096 \times 8 = 32{,}768$ slots. With 4KB slots, this supports up to 128MB of swap space---sufficient for the default 32MB swap device.
+
+\subsubsection{Allocation and Deallocation}
+
+\begin{lstlisting}[caption={Swap slot management functions}]
+int swapalloc(void);   // Returns slot number, -1 if full
+void swapfree(int slot);  // Frees slot, panics on error
+\end{lstlisting}
+
+Allocation performs linear scan from slot 1; deallocation clears the bit and increments \texttt{freeswap}. The global \texttt{freeswap} counter (initialized to \texttt{sb\_swap.size - 1}) enables leak detection via \texttt{meminfo()}. Slots are freed immediately upon swap-in per specification.
+
+%==============================================================================
+\section{Algorithm Design}
+%==============================================================================
+
+\subsection{Quota Enforcement}
+
+RSS quota is enforced once in \texttt{prepare\_return()}, immediately before returning to user space. This design follows the specification requirement that syscalls may temporarily exceed quota during kernel processing, but must satisfy the quota before returning.
+
+\begin{lstlisting}[caption={Quota enforcement point (trap.c)}]
+// prepare_return()
+if (enforce_rss_quota(p) < 0)
+    kexit(-1);  // Out of swap space
+\end{lstlisting}
+
+\subsection{Swap-Out Flow}
+
+The \texttt{swapout()} function evicts a single page:
+
+\begin{enumerate}
+    \item Get victim VA from \texttt{rssq\_victim(p)}
+    \item Allocate swap slot via \texttt{swapalloc()}
+    \item Write page contents via \texttt{swapwrite(pa, slot)}
+    \item Free physical page via \texttt{kfree()}
+    \item Update PTE: encode slot, set \texttt{PTE\_S}, clear \texttt{PTE\_V}
+    \item Flush TLB via \texttt{sfence\_vma()}
+    \item Remove from RSS queue
+    \item (Bonus) Record evicted VA in \texttt{evict\_hist}
+    \item Update stats: \texttt{rss--}, \texttt{nrss++}, \texttt{swapouts++}
+\end{enumerate}
+
+\subsection{Swap-In Flow}
+
+The \texttt{swapin()} function restores a swapped page:
+
+\begin{enumerate}
+    \item Extract slot number from PTE (\texttt{*pte >> 10})
+    \item Allocate physical page via \texttt{kalloc()}
+    \item Read from swap via \texttt{swapread(pa, slot)}
+    \item Free swap slot via \texttt{swapfree(slot)} (immediate reclamation)
+    \item Update PTE: store PA, set \texttt{PTE\_V}, clear \texttt{PTE\_S}
+    \item (Bonus) Set \texttt{PTE\_A} for initial protection
+    \item Flush TLB
+    \item Add to RSS queue
+    \item (Bonus) Check eviction history, boost \texttt{freq} if thrashing
+    \item Update stats: \texttt{rss++}, \texttt{nrss--}, \texttt{swapins++}
+\end{enumerate}
+
+\subsection{FIFO Replacement Policy}
+
+The baseline policy maintains a simple FIFO queue:
+
+\begin{itemize}
+    \item \textbf{Add:} New resident pages appended to tail via \texttt{rssq\_add()}
+    \item \textbf{Remove:} Specific VA removed on deallocation/swapout via \texttt{rssq\_remove()}
+    \item \textbf{Victim:} Queue head (\texttt{rssq\_hd}) selected for eviction
+    \item \textbf{Rebuild:} After fork/exec, scan pagetable and rebuild queue via \texttt{build\_rssq()}
+\end{itemize}
+
+\subsection{Enhanced Clock Policy with Frequency (Bonus)}
+
+The enhanced policy combines three techniques.
+
+\subsubsection{Second Chance Algorithm}
+
+Pages are arranged in a circular queue with a clock hand. On victim selection, the clock sweeps through pages:
+
+\begin{lstlisting}[caption={Second chance with frequency}]
+do {
+    pte_t *pte = walk(p->pagetable, 
+                      clock->va, 0);
+    if (*pte & PTE_A) {
+        // Accessed: give second chance
+        *pte &= ~PTE_A;
+        clock->freq++;
+    } else {
+        // Not accessed: eviction candidate
+        if (clock->freq < best_freq) {
+            best_freq = clock->freq;
+            best_victim = clock;
+        }
+    }
+    clock = clock->next;
+} while (clock != start);
+\end{lstlisting}
+
+\textbf{Rationale:} True LRU requires updating metadata on every memory access---impractical without hardware support. Instead, we exploit the hardware-managed Access (A) bit in PTEs, which RISC-V sets automatically on page access. By sampling this bit periodically, we approximate recency without per-access overhead.
+
+\subsubsection{Frequency Counter}
+
+Each page maintains an 8-bit \texttt{freq} counter:
+\begin{itemize}
+    \item \textbf{Increment:} When A bit is cleared (second chance given)
+    \item \textbf{Decay:} When all pages have A=1, apply \texttt{freq >>= 1} globally
+    \item \textbf{Selection:} Among A=0 pages, prefer lowest \texttt{freq}
+\end{itemize}
+
+\textbf{Rationale:} The A bit alone captures recency but not frequency. A page accessed once recently looks identical to one accessed thousands of times. The \texttt{freq} counter accumulates access history: frequently-accessed pages build higher counters and survive longer. The decay (right-shift) prevents ``immortal'' pages---those heavily accessed in the past but no longer needed---from monopolizing memory indefinitely.
+
+\subsubsection{Thrash Mitigation}
+
+A per-process ring buffer tracks recently evicted VAs:
+
+\begin{lstlisting}[caption={Thrash detection constants}]
+#define EVICT_HISTSIZE 16
+#define REFAULTED_FREQ_BOOST 16
+\end{lstlisting}
+
+On swap-out, the evicted VA is recorded. On swap-in, if the VA appears in history, its \texttt{freq} is boosted to \texttt{REFAULTED\_FREQ\_BOOST}, protecting it from immediate re-eviction.
+
+\textbf{Rationale:} When working set exceeds quota, thrashing occurs: pages are evicted and immediately faulted back, wasting I/O bandwidth. By detecting this pattern (page faulted back within 16 evictions), we boost its protection.
+
+\subsection{Page Fault Discrimination}
+
+Page faults (scause 12/13/15) must distinguish between:
+
+\begin{lstlisting}[caption={Page fault handling (usertrap)}]
+pte_t *pte = walk(p->pagetable, va, 0);
+
+if (pte && (*pte & PTE_S)) {
+    // Case 1: Swapped page
+    swapin(va);
+    p->rss.faults++;
+} else if (scause != 12 && vmfault(...)) {
+    // Case 2: Lazy allocation
+    p->rss.faults++;
+} else {
+    // Case 3: Invalid access
+    setkilled(p);
+}
+\end{lstlisting}
+
+Note: scause 12 (instruction fault) cannot be lazy allocation since code pages are eagerly loaded.
+
+%==============================================================================
+\section{Corner Cases and Solutions}
+%==============================================================================
+
+\subsection{Spinlock and Sleep Invariant}
+
+\textbf{Principle:} The xv6 scheduler requires exactly one lock held (\texttt{noff == 1}) when calling \texttt{sched()}. Disk I/O operations (\texttt{bread}/\texttt{bwrite}) may sleep, so any spinlock held during a code path that might perform I/O will cause a panic.
+
+\textbf{Rule:} Never hold spinlocks when calling functions that might do disk I/O.
+
+\subsection{Lock Ordering in fork()}
+
+\textbf{Problem:} \texttt{uvmcopy()} may call \texttt{swapin()} for swapped parent pages. If \texttt{kfork()} holds \texttt{np->lock} during this, the sleep path causes:
+
+\begin{verbatim}
+kfork: acquire(np->lock)         noff=1
+  uvmcopy -> swapin -> bread
+    virtio: acquire(vdisk_lock)  noff=2
+    sleep(b, vdisk_lock):
+      acquire(p->lock)           noff=3
+      release(vdisk_lock)        noff=2
+      sched()                    PANIC!
+\end{verbatim}
+
+\textbf{Solution:} Release \texttt{np->lock} before \texttt{uvmcopy()}, reacquire after. The child is in \texttt{USED} state (not \texttt{RUNNABLE}), so no other code accesses it.
+
+\subsection{Lock Ordering in wait()}
+
+\textbf{Problem:} \texttt{kwait()} holds \texttt{wait\_lock} + \texttt{pp->lock} when calling \texttt{copyout()} to write exit status. If the user buffer is swapped out, the same panic occurs.
+
+\textbf{Solution:} Copy \texttt{xstate} to a local variable, release both locks, then perform \texttt{copyout()}.
+
+\subsection{Lock Ordering in Pipes}
+
+\textbf{Problem:} Pipe operations hold \texttt{pi->lock} during \texttt{copyin()}/\texttt{copyout()}.
+
+\textbf{Solution:} Release \texttt{pi->lock} before copy, reacquire after. Must re-check conditions (pipe closed, buffer state) after reacquiring.
+
+\subsection{copyout in exec()}
+
+\textbf{Problem:} \texttt{exec()} copies arguments to a \emph{new} pagetable before switching \texttt{p->pagetable}. But the swap operation in \texttt{copyout} expects the pagetable is held by the current process.
+
+\textbf{Solution:} Introduced \texttt{copyouteager()} that expects pages already resident, used only in exec.
+
+\subsection{uvmcopy and Swapped Parent Pages}
+
+\textbf{Problem:} During \texttt{fork()}, parent may have swapped pages.
+
+\textbf{Solution:} \texttt{uvmcopy()} detects \texttt{PTE\_S} and calls \texttt{swapin()} before copying. Parent stats updated accordingly.
+
+\subsection{uvmunmap and Swapped Pages}
+
+\textbf{Problem:} When freeing address space, swapped pages must release their slots.
+
+\textbf{Solution:} \texttt{uvmunmap()} checks for \texttt{PTE\_S}:
+\begin{lstlisting}
+if ((*pte & PTE_V) == 0 && (*pte & PTE_S)) {
+    swapfree(*pte >> 10);
+    *pte = 0;
+}
+\end{lstlisting}
+
+\subsection{rss\_stat Self-Swap}
+
+\textbf{Problem:} \texttt{copyout()} to user buffer may trigger swapout, changing stats mid-syscall.
+
+\textbf{Solution:} Snapshot stats before copyout:
+\begin{lstlisting}
+struct rss_stats snapshot = p->rss;
+copyout(..., &snapshot, ...);
+\end{lstlisting}
+
+%==============================================================================
+\section{RSS Counter Maintenance}
+%==============================================================================
+
+Table~\ref{tab:rss-updates} summarizes all RSS counter update points.
+
+\begin{table}[h]
+\centering
+\caption{RSS Counter Update Points}
+\label{tab:rss-updates}
+\begin{tabular}{lll}
+\toprule
+\textbf{Event} & \textbf{Location} & \textbf{Updates} \\
+\midrule
+Heap grow & \texttt{growproc()} & \texttt{rss++} \\
+Heap shrink & \texttt{growproc()} & \texttt{rss--} or \texttt{nrss--} \\
+Lazy fault & \texttt{vmfault()} & \texttt{rss++} \\
+Swap out & \texttt{swapout()} & \texttt{rss--}, \texttt{nrss++}, \texttt{swapouts++} \\
+Swap in & \texttt{swapin()} & \texttt{rss++}, \texttt{nrss--}, \texttt{swapins++} \\
+Page fault & \texttt{usertrap()} & \texttt{faults++} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Syscall-Specific Handling}
+%==============================================================================
+
+\subsection{fork()}
+\begin{itemize}
+    \item Parent: swapins may occur in \texttt{uvmcopy()}
+    \item Child: fresh stats (quota=DEFAULT, rss=copied pages count, nrss=0, faults=0, swapins=0, swapouts=0)
+    \item Child RSS queue built via \texttt{build\_rssq()} after copy
+    \item Lock ordering: release \texttt{np->lock} before \texttt{uvmcopy()}
+\end{itemize}
+
+\subsection{exec()}
+\begin{itemize}
+    \item \textbf{Preserves:} quota, faults, swapins, swapouts
+    \item \textbf{Resets:} rss, nrss
+    \item Uses \texttt{copyouteager()} for argument copying
+    \item Old RSS queue cleared before pagetable switch; new queue built after
+\end{itemize}
+
+\subsection{wait()}
+\begin{itemize}
+    \item Release locks before \texttt{copyout()} to user buffer
+    \item Copy exit status to local variable before releasing locks
+\end{itemize}
+
+%==============================================================================
+\section{Files Modified}
+%==============================================================================
+
+Table~\ref{tab:files} summarizes modifications to each file.
+
+\begin{table}[h]
+\centering
+\caption{Modified Files Summary}
+\label{tab:files}
+\begin{tabular}{p{1.5cm}p{6cm}}
+\toprule
+\textbf{File} & \textbf{Key Changes} \\
+\midrule
+\texttt{riscv.h} & \texttt{PTE\_S} macro; (Bonus) \texttt{PTE\_A} \\
+\texttt{swap.h} & \texttt{struct rssq}; (Bonus) \texttt{prev}, \texttt{freq} \\
+\texttt{proc.h} & \texttt{rssq\_hd/tl}; (Bonus) \texttt{rssq\_clock}, \texttt{evict\_hist[]} \\
+\texttt{swap.c} & \texttt{rssq} pool/ops, slot bitmap/ops, swapout/in \\
+\texttt{vm.c} & \texttt{uvmunmap} (PTE\_S), \texttt{copyouteager}, \texttt{vmfault} \\
+\texttt{trap.c} & Page fault handling, \texttt{enforce\_rss\_quota} call \\
+\texttt{proc.c} & \texttt{freeproc}, \texttt{growproc}, fork/wait lock fixes \\
+\texttt{pipe.c} & Release lock around \texttt{copyin}/\texttt{copyout} \\
+\texttt{exec.c} & \texttt{copyouteager}, stats preservation \\
+\texttt{defs.h} & Function declarations \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Testing and Validation}
+%==============================================================================
+
+\subsection{Test Cases}
+
+\begin{enumerate}
+    \item \textbf{vmtest:} Sequential access pattern over 20 pages with default quota, verifies swap correctness and data integrity.
+    \item \textbf{usertests -q:} Quick usertest suite validates correctness across fork, exec, pipe, file operations with swapping enabled.
+    \item \textbf{Leak detection:} \texttt{freemem} and \texttt{freeswap} counters verified equal before/after each test.
+    \item \textbf{Multi-hart:} Tests run with \texttt{CPUS > 1} to verify correct and deadlock-free with global variables.
+\end{enumerate}
+
+\subsection{Corner Case Verification}
+
+Each corner case from Section IV was validated by:
+\begin{itemize}
+    \item Constructing specific test scenarios (e.g., forking with swapped pages, pipe I/O to swapped buffers)
+    \item Verifying no panics occur under memory pressure
+    \item Checking stats consistency after operations
+\end{itemize}
+
+\subsection{Development Challenges}
+
+The most time-consuming aspect was debugging the lock ordering issues. The symptoms (scheduler panics with ``sched locks'') were cryptic, and tracing the exact lock acquisition path through \texttt{swapin} $\rightarrow$ \texttt{bread} $\rightarrow$ \texttt{virtio\_disk\_rw} $\rightarrow$ \texttt{sleep} required careful analysis of the entire call chain. The solution---releasing locks before any potentially-sleeping operation---had to be applied consistently across \texttt{fork()}, \texttt{wait()}, and pipe operations.
+
+%==============================================================================
+\section{Conclusion}
+%==============================================================================
+
+This implementation provides complete per-process paging with RSS quota enforcement for xv6-riscv. The FIFO baseline policy offers simplicity and predictability, while the enhanced Clock-based policy with frequency tracking and thrash mitigation improves performance for test workloads. Careful attention to lock ordering ensures correctness when introducing I/O blocking to existing operations, and comprehensive corner case handling provides robustness across all system call paths.
+
+\end{document}
