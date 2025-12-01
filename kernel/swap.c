@@ -202,6 +202,16 @@ rssq_add(struct proc *p, uint64 va)
 
 #ifdef BONUS
   e->freq = 0;  // New pages start with no frequency history
+  
+  // Thrashing detection: check if this page was recently evicted
+  for (int i = 0; i < EVICT_HISTSIZE; i++) {
+    if (p->evict_hist[i] == va) {
+      e->freq = REFAULTED_FREQ_BOOST;  // Boost protection for thrashing pages
+      p->evict_hist[i] = 0;  // Clear from history
+      break;
+    }
+  }
+  
   // New entry becomes clock's prev.
   if (p->rssq_clock == 0) {
     e->next = e;
@@ -274,18 +284,20 @@ void
 rssq_clear(struct proc *p)
 {
 #ifdef BONUS
-  if (p->rssq_clock == 0)
-    return;
+  if (p->rssq_clock != 0) {
+    struct rssq *start = p->rssq_clock;
+    struct rssq *cur = start;
+    do {
+      struct rssq *next = cur->next;
+      rssq_free(cur);
+      cur = next;
+    } while (cur != start);
+    p->rssq_clock = 0;
+  }
   
-  struct rssq *start = p->rssq_clock;
-  struct rssq *cur = start;
-  do {
-    struct rssq *next = cur->next;
-    rssq_free(cur);
-    cur = next;
-  } while (cur != start);
-  
-  p->rssq_clock = 0;
+  for (int i = 0; i < EVICT_HISTSIZE; i++)
+    p->evict_hist[i] = 0;
+  p->evict_idx = 0;
 #else
   struct rssq *e = p->rssq_hd;
   while (e) {
@@ -407,6 +419,12 @@ swapout(struct proc *p, uint64 va)
   p->rss.rss--;
   p->rss.nrss++;
   p->rss.swapouts++;
+
+#ifdef BONUS
+  // Record evicted VA for thrashing detection
+  p->evict_hist[p->evict_idx % EVICT_HISTSIZE] = va;
+  p->evict_idx++;
+#endif
   
   return 0;
 }

@@ -19,6 +19,10 @@
 #define SWAP_CHUNK (SBSIZE / BSIZE)
 #define SBLK(slot) ((slot) * SWAP_CHUNK) // swap slot offset in BSIZE
 
+#ifdef BONUS
+#define REFAULTED_FREQ_BOOST 16
+#endif
+
 struct superblock_swap {
   uint magic; // must be SWAP_MAGIC
   uint size;  // size of swap image (in 4KiB) including superblock

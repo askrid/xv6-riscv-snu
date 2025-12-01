@@ -92,6 +92,10 @@ struct rss_stats {
 #define DEFAULT_RSS_QUOTA 20 // default rss quota
 #endif
 
+#ifdef BONUS
+#define EVICT_HISTSIZE 16
+#endif
+
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
@@ -124,6 +128,8 @@ struct proc {
 #ifdef SWAP
 #ifdef BONUS
   struct rssq *rssq_clock; // Clock hand for circular queue
+  uint64 evict_hist[EVICT_HISTSIZE];    // Recently evicted VAs for thrashing detection
+  int evict_idx;           // Next write index in evict_hist
 #else
   struct rssq *rssq_hd; // FIFO queue head (oldest page)
   struct rssq *rssq_tl; // FIFO queue tail (newest page)
