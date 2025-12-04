@@ -1,3 +1,19 @@
+# SNU ----------------------------------------------------
+# Please specify your student ID:
+STUDENTID =
+
+# Do not change the following PANUM
+PANUM = pa5
+_PANUM = $(strip $(PANUM))
+ifndef STUDENTID
+$(error Please set STUDENTID in Makefile)
+endif
+ifneq ($(shell git rev-parse --abbrev-ref HEAD), $(_PANUM))
+$(error You are not on $(_PANUM) branch; do "$$ git checkout $(_PANUM)")
+endif
+_STUDENTID = $(strip $(STUDENTID))
+#---------------------------------------------------------
+
 K=kernel
 U=user
 
@@ -115,7 +131,7 @@ $U/_forktest: $U/forktest.o $(ULIB)
 	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
 
 mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
-	gcc -I. -o mkfs/mkfs mkfs/mkfs.c
+	gcc -I. -DSNU -o mkfs/mkfs mkfs/mkfs.c
 
 # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
 # that disk image changes after first build are persistent until clean.  More
@@ -143,9 +159,10 @@ UPROGS=\
 	$U/_logstress\
 	$U/_forphan\
 	$U/_dorphan\
+	$U/_fstest\
 
-fs.img: mkfs/mkfs README $(UPROGS)
-	mkfs/mkfs fs.img README $(UPROGS)
+fs.img: mkfs/mkfs README $(UPROGS) kjv.txt
+	mkfs/mkfs fs.img README $(UPROGS) kjv.txt
 
 -include kernel/*.d user/*.d
 

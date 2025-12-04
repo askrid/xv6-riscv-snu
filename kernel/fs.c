@@ -26,6 +26,10 @@
 // only one device
 struct superblock sb; 
 
+#ifdef SNU
+struct gdt_t gdt;
+#endif
+
 // Read the super block.
 static void
 readsb(int dev, struct superblock *sb)

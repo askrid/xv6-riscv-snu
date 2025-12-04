@@ -684,4 +684,9 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+#ifdef SNU
+  printf("recent seek distance:\t%u\n", dd_seek_dist);
+  printf("total seek distance:\t%u\n", dd_seek_dist_total);
+  dd_seek_dist = 0;
+#endif
 }

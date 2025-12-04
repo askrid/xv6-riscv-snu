@@ -15,6 +15,7 @@
 #define static_assert(a, b) do { switch (0) case 0: case (a): ; } while (0)
 #endif
 
+// SNU: This parameter should be changed for xFFS! (see README for PA5)
 #define NINODES 200
 
 // Disk layout:
@@ -84,6 +85,10 @@ main(int argc, char *argv[])
 
   assert((BSIZE % sizeof(struct dinode)) == 0);
   assert((BSIZE % sizeof(struct dirent)) == 0);
+#ifdef SNU
+  assert(sizeof(struct superblock) <= BSIZE);
+  assert(sizeof(struct gdt_t) <= BSIZE);
+#endif
 
   fsfd = open(argv[1], O_RDWR|O_CREAT|O_TRUNC, 0666);
   if(fsfd < 0)

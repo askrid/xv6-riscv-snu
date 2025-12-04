@@ -503,3 +503,27 @@ sys_pipe(void)
   }
   return 0;
 }
+
+#ifdef SNU
+uint64
+sys_bdrop(void)
+{
+  extern uint dd_last_blk;
+
+  bdrop();
+  dd_last_blk = 0;
+  return 0;
+}
+
+uint64
+sys_sync(void)
+{
+
+  // FILL HERE
+
+
+
+
+  return 0;
+}
+#endif

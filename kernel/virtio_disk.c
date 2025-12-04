@@ -19,6 +19,11 @@
 // the address of virtio mmio register r.
 #define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
 
+#ifdef SNU
+#define TRACK(b)  ((b) / 32)
+#define ABS(a)    (((a) >= 0)? (a) : -(a))
+#endif
+
 static struct disk {
   // a set (not a ring) of DMA descriptors, with which the
   // driver tells the device where to read and write individual
@@ -55,8 +60,13 @@ static struct disk {
   struct virtio_blk_req ops[NUM];
   
   struct spinlock vdisk_lock;
-  
 } disk;
+
+#ifdef SNU
+uint32 dd_last_blk;
+uint32 dd_seek_dist;
+uint32 dd_seek_dist_total;
+#endif
 
 void
 virtio_disk_init(void)
@@ -217,6 +227,7 @@ virtio_disk_rw(struct buf *b, int write)
 {
   uint64 sector = b->blockno * (BSIZE / 512);
 
+
   acquire(&disk.vdisk_lock);
 
   // the spec's Section 5.2 says that legacy block operations use
@@ -287,6 +298,13 @@ virtio_disk_rw(struct buf *b, int write)
 
   disk.info[idx[0]].b = 0;
   free_chain(idx[0]);
+
+#ifdef SNU
+  uint32 d = ABS(TRACK(b->blockno) - TRACK(dd_last_blk));
+  dd_seek_dist += d;
+  dd_seek_dist_total += d;
+  dd_last_blk = b->blockno;
+#endif
 
   release(&disk.vdisk_lock);
 }

@@ -150,7 +150,11 @@ filewrite(struct file *f, uint64 addr, int n)
     // the maximum log transaction size, including
     // i-node, indirect block, allocation blocks,
     // and 2 blocks of slop for non-aligned writes.
+  #ifdef SNU
+    int max = ((MAXOPBLOCKS-1-1-2-1) / 2) * BSIZE;
+  #else
     int max = ((MAXOPBLOCKS-1-1-2) / 2) * BSIZE;
+  #endif
     int i = 0;
     while(i < n){
       int n1 = n - i;

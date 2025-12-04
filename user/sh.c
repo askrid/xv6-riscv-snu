@@ -168,6 +168,14 @@ main(void)
       cmd[strlen(cmd)-1] = 0;  // chop \n
       if(chdir(cmd+3) < 0)
         fprintf(2, "cannot cd %s\n", cmd+3);
+#ifdef SNU
+    }
+    else if (cmd[0]=='b' && cmd[1]=='d' && cmd[2]=='r' && cmd[3]=='o' && cmd[4]=='p') {
+      bdrop();
+    }
+    else if (cmd[0]=='s' && cmd[1]=='y' && cmd[2]=='n' && cmd[3]=='c') {
+      sync();
+#endif
     } else {
       if(fork1() == 0)
         runcmd(parsecmd(cmd));

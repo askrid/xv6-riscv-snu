@@ -24,6 +24,10 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+#ifdef SNU
+void bdrop(void);
+void sync(void);
+#endif
 
 // ulib.c
 int stat(const char*, struct stat*);

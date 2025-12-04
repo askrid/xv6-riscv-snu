@@ -150,4 +150,17 @@ bunpin(struct buf *b) {
   release(&bcache.lock);
 }
 
+#ifdef SNU
+void
+bdrop(void)
+{
+  struct buf *b;
 
+  acquire(&bcache.lock);
+  for (b = bcache.head.next; b != &bcache.head; b = b->next) {
+    if (b->refcnt == 0)
+      b->valid = 0;
+  }
+  release(&bcache.lock);
+}
+#endif
