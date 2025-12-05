@@ -21,7 +21,7 @@
 
 #ifdef SNU
 #define TRACK(b)  ((b) / 32)
-#define ABS(a)    (((a) >= 0)? (a) : -(a))
+#define ABS(a, b) (((a)>(b))? (a)-(b) : (b)-(a))
 #endif
 
 static struct disk {
@@ -300,7 +300,7 @@ virtio_disk_rw(struct buf *b, int write)
   free_chain(idx[0]);
 
 #ifdef SNU
-  uint32 d = ABS(TRACK(b->blockno) - TRACK(dd_last_blk));
+  uint32 d = ABS(TRACK(dd_last_blk), TRACK(b->blockno));
   dd_seek_dist += d;
   dd_seek_dist_total += d;
   dd_last_blk = b->blockno;
