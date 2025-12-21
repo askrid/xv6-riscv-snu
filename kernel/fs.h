@@ -48,6 +48,16 @@ struct gdt_entry {
 struct gdt_t {
   struct gdt_entry bg[NBG];
 };
+
+// xFFS layout constants
+#define HEADER_BLOCKS   (2 + LOGBLOCKS + 1 + GDTBLOCKS)  // 40: boot + super + log(37) + GDT
+#define DATA_PER_BG     (BLOCKS_PER_BG - BITMAP_PER_BG - INODE_PER_BG)  // 2039
+
+// Block group helper macros
+#define BG_START(bg)    (HEADER_BLOCKS + (bg) * BLOCKS_PER_BG)
+#define BG_BITMAP(bg)   (BG_START(bg))
+#define BG_INODES(bg)   (BG_START(bg) + BITMAP_PER_BG)
+#define BG_DATA(bg)     (BG_START(bg) + BITMAP_PER_BG + INODE_PER_BG)
 #endif
 
 #ifdef SNU
@@ -84,7 +94,11 @@ struct dinode {
 #define IPB           (BSIZE / sizeof(struct dinode))
 
 // Block containing inode i
+#ifdef SNU
+#define IBLOCK(inum)  (BG_INODES(((inum) / IPB) / INODE_PER_BG) + (((inum) % (INODE_PER_BG * IPB)) / IPB))
+#else
 #define IBLOCK(i, sb)     ((i) / IPB + sb.inodestart)
+#endif
 
 // Bitmap bits per block
 #define BPB           (BSIZE*8)
