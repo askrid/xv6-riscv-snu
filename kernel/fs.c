@@ -85,15 +85,21 @@ bzero(int dev, int bno)
 
 // Allocate a zeroed disk block.
 // returns 0 if out of disk space.
-static uint
-balloc(uint dev)
-{
 #ifdef SNU
-  int bg, bi, m;
+static uint
+balloc(uint dev, int bghint)
+{
+  int bi, m;
   struct buf *bp;
 
-  // Iterate through all block groups
-  for(bg = 0; bg < NBG; bg++){
+  // Try bghint first, then search outward
+  for(int offset = 0; offset < NBG; offset++){
+    int bg = (bghint >= 0 && bghint < NBG) ?
+             (bghint + offset) % NBG : offset;
+
+    if(gdt.bg[bg].freeblocks == 0)
+      continue;
+
     bp = bread(dev, BG_BITMAP(bg));
     for(bi = 0; bi < DATA_PER_BG; bi++){
       m = 1 << (bi % 8);
@@ -103,6 +109,7 @@ balloc(uint dev)
         brelse(bp);
         uint block = BG_DATA(bg) + bi;
         bzero(dev, block);
+        gdt.bg[bg].freeblocks--;
         return block;
       }
     }
@@ -110,7 +117,11 @@ balloc(uint dev)
   }
   printf("balloc: out of blocks\n");
   return 0;
+}
 #else
+static uint
+balloc(uint dev)
+{
   int b, bi, m;
   struct buf *bp;
 
@@ -131,8 +142,8 @@ balloc(uint dev)
   }
   printf("balloc: out of blocks\n");
   return 0;
-#endif
 }
+#endif
 
 // Free a disk block.
 static void
@@ -160,6 +171,7 @@ bfree(int dev, uint b)
   bp->data[bi/8] &= ~m;
   log_write(bp);
   brelse(bp);
+  gdt.bg[bg].freeblocks++;
 #else
   struct buf *bp;
   int bi, m;
@@ -266,6 +278,43 @@ static struct inode* iget(uint dev, uint inum);
 // Mark it as allocated by  giving it type type.
 // Returns an unlocked but allocated and referenced inode,
 // or NULL if there is no free inode.
+#ifdef SNU
+struct inode*
+ialloc(uint dev, short type, int bghint)
+{
+  struct buf *bp;
+  struct dinode *dip;
+
+  // Try bghint first, then search outward
+  for(int offset = 0; offset < NBG; offset++){
+    int bg = (bghint >= 0 && bghint < NBG) ?
+             (bghint + offset) % NBG : offset;
+
+    if(gdt.bg[bg].freeinodes == 0)
+      continue;
+
+    // Search inodes in this block group
+    int start_inum = bg * INODE_PER_BG * IPB + 1;
+    int end_inum = (bg + 1) * INODE_PER_BG * IPB;
+
+    for(int inum = start_inum; inum < end_inum && inum < sb.ninodes; inum++){
+      bp = bread(dev, IBLOCK(inum));
+      dip = (struct dinode*)bp->data + inum % IPB;
+      if(dip->type == 0){  // a free inode
+        memset(dip, 0, sizeof(*dip));
+        dip->type = type;
+        log_write(bp);   // mark it allocated on the disk
+        brelse(bp);
+        gdt.bg[bg].freeinodes--;
+        return iget(dev, inum);
+      }
+      brelse(bp);
+    }
+  }
+  printf("ialloc: no inodes\n");
+  return 0;
+}
+#else
 struct inode*
 ialloc(uint dev, short type)
 {
@@ -274,11 +323,7 @@ ialloc(uint dev, short type)
   struct dinode *dip;
 
   for(inum = 1; inum < sb.ninodes; inum++){
-#ifdef SNU
-    bp = bread(dev, IBLOCK(inum));
-#else
     bp = bread(dev, IBLOCK(inum, sb));
-#endif
     dip = (struct dinode*)bp->data + inum%IPB;
     if(dip->type == 0){  // a free inode
       memset(dip, 0, sizeof(*dip));
@@ -292,6 +337,7 @@ ialloc(uint dev, short type)
   printf("ialloc: no inodes\n");
   return 0;
 }
+#endif
 
 // Copy a modified in-memory inode to disk.
 // Must be called after every change to an ip->xxx field
@@ -493,10 +539,17 @@ bmap(struct inode *ip, uint bn)
 {
   uint addr, *a;
   struct buf *bp;
+#ifdef SNU
+  int bghint = (ip->inum / IPB) / INODE_PER_BG;
+#endif
 
   if(bn < NDIRECT){
     if((addr = ip->addrs[bn]) == 0){
+#ifdef SNU
+      addr = balloc(ip->dev, bghint);
+#else
       addr = balloc(ip->dev);
+#endif
       if(addr == 0)
         return 0;
       ip->addrs[bn] = addr;
@@ -508,7 +561,11 @@ bmap(struct inode *ip, uint bn)
   if(bn < NINDIRECT){
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0){
+#ifdef SNU
+      addr = balloc(ip->dev, bghint);
+#else
       addr = balloc(ip->dev);
+#endif
       if(addr == 0)
         return 0;
       ip->addrs[NDIRECT] = addr;
@@ -516,7 +573,11 @@ bmap(struct inode *ip, uint bn)
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
     if((addr = a[bn]) == 0){
+#ifdef SNU
+      addr = balloc(ip->dev, bghint);
+#else
       addr = balloc(ip->dev);
+#endif
       if(addr){
         a[bn] = addr;
         log_write(bp);
@@ -535,7 +596,7 @@ bmap(struct inode *ip, uint bn)
 
     // Allocate double-indirect block if needed (addrs[NDIRECT+1] = addrs[12])
     if((addr = ip->addrs[NDIRECT + 1]) == 0){
-      addr = balloc(ip->dev);
+      addr = balloc(ip->dev, bghint);
       if(addr == 0)
         return 0;
       ip->addrs[NDIRECT + 1] = addr;
@@ -547,7 +608,7 @@ bmap(struct inode *ip, uint bn)
 
     // Allocate secondary indirect block if needed
     if((addr = a[di_idx]) == 0){
-      addr = balloc(ip->dev);
+      addr = balloc(ip->dev, bghint);
       if(addr == 0){
         brelse(bp);
         return 0;
@@ -563,7 +624,7 @@ bmap(struct inode *ip, uint bn)
 
     // Allocate data block if needed
     if((addr = a[ind_idx]) == 0){
-      addr = balloc(ip->dev);
+      addr = balloc(ip->dev, bghint);
       if(addr){
         a[ind_idx] = addr;
         log_write(bp);
@@ -627,6 +688,10 @@ itrunc(struct inode *ip)
     bfree(ip->dev, ip->addrs[NDIRECT + 1]);
     ip->addrs[NDIRECT + 1] = 0;
   }
+
+  // Update GDT free inode count
+  int bg = (ip->inum / IPB) / INODE_PER_BG;
+  gdt.bg[bg].freeinodes++;
 #endif
 
   ip->size = 0;

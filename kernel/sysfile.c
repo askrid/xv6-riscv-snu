@@ -13,6 +13,7 @@
 #include "proc.h"
 #include "fs.h"
 #include "sleeplock.h"
+#include "buf.h"
 #include "file.h"
 #include "fcntl.h"
 
@@ -262,7 +263,12 @@ create(char *path, short type, short major, short minor)
     return 0;
   }
 
+#ifdef SNU
+  int bghint = (dp->inum / IPB) / INODE_PER_BG;
+  if((ip = ialloc(dp->dev, type, bghint)) == 0){
+#else
   if((ip = ialloc(dp->dev, type)) == 0){
+#endif
     iunlockput(dp);
     return 0;
   }
@@ -518,11 +524,15 @@ sys_bdrop(void)
 uint64
 sys_sync(void)
 {
+  extern struct superblock sb;
+  extern struct gdt_t gdt;
+  struct buf *bp;
 
-  // FILL HERE
-
-
-
+  // Write GDT to disk (block 39 = 2 + nlog)
+  bp = bread(ROOTDEV, 2 + sb.nlog);
+  memmove(bp->data, &gdt, sizeof(gdt));
+  bwrite(bp);  // Direct write, not journaled
+  brelse(bp);
 
   return 0;
 }
