@@ -1,6 +1,6 @@
 # SNU ----------------------------------------------------
 # Please specify your student ID:
-STUDENTID =
+STUDENTID = 2020-17316
 
 # Do not change the following PANUM
 PANUM = pa5
