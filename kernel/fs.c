@@ -41,12 +41,30 @@ readsb(int dev, struct superblock *sb)
   brelse(bp);
 }
 
+#ifdef SNU
+// Read the GDT block.
+static void
+readgdt(int dev, int b, struct gdt_t *gdt)
+{
+  struct buf *bp;
+
+  bp = bread(dev, b);
+  memmove(gdt, bp->data, sizeof(*gdt));
+  brelse(bp);
+}
+#endif
+
 // Init fs
 void
 fsinit(int dev) {
   readsb(dev, &sb);
   if(sb.magic != FSMAGIC)
     panic("invalid file system");
+
+#ifdef SNU
+  readgdt(dev, 2 + sb.nlog, &gdt);
+#endif
+
   initlog(dev, &sb);
   ireclaim(dev);
 }
@@ -70,6 +88,29 @@ bzero(int dev, int bno)
 static uint
 balloc(uint dev)
 {
+#ifdef SNU
+  int bg, bi, m;
+  struct buf *bp;
+
+  // Iterate through all block groups
+  for(bg = 0; bg < NBG; bg++){
+    bp = bread(dev, BG_BITMAP(bg));
+    for(bi = 0; bi < DATA_PER_BG; bi++){
+      m = 1 << (bi % 8);
+      if((bp->data[bi/8] & m) == 0){  // Is block free?
+        bp->data[bi/8] |= m;  // Mark block in use
+        log_write(bp);
+        brelse(bp);
+        uint block = BG_DATA(bg) + bi;
+        bzero(dev, block);
+        return block;
+      }
+    }
+    brelse(bp);
+  }
+  printf("balloc: out of blocks\n");
+  return 0;
+#else
   int b, bi, m;
   struct buf *bp;
 
@@ -90,12 +131,36 @@ balloc(uint dev)
   }
   printf("balloc: out of blocks\n");
   return 0;
+#endif
 }
 
 // Free a disk block.
 static void
 bfree(int dev, uint b)
 {
+#ifdef SNU
+  struct buf *bp;
+  int bi, m;
+
+  if(b < HEADER_BLOCKS)
+    panic("bfree: freeing header block");
+
+  int bg = (b - HEADER_BLOCKS) / BLOCKS_PER_BG;
+  if(bg < 0 || bg >= NBG)
+    panic("bfree: invalid block group");
+
+  bi = b - BG_DATA(bg);
+  if(bi < 0 || bi >= DATA_PER_BG)
+    panic("bfree: block not in data region");
+
+  bp = bread(dev, BG_BITMAP(bg));
+  m = 1 << (bi % 8);
+  if((bp->data[bi/8] & m) == 0)
+    panic("freeing free block");
+  bp->data[bi/8] &= ~m;
+  log_write(bp);
+  brelse(bp);
+#else
   struct buf *bp;
   int bi, m;
 
@@ -107,6 +172,7 @@ bfree(int dev, uint b)
   bp->data[bi/8] &= ~m;
   log_write(bp);
   brelse(bp);
+#endif
 }
 
 // Inodes.
@@ -208,7 +274,11 @@ ialloc(uint dev, short type)
   struct dinode *dip;
 
   for(inum = 1; inum < sb.ninodes; inum++){
+#ifdef SNU
+    bp = bread(dev, IBLOCK(inum));
+#else
     bp = bread(dev, IBLOCK(inum, sb));
+#endif
     dip = (struct dinode*)bp->data + inum%IPB;
     if(dip->type == 0){  // a free inode
       memset(dip, 0, sizeof(*dip));
@@ -233,7 +303,11 @@ iupdate(struct inode *ip)
   struct buf *bp;
   struct dinode *dip;
 
+#ifdef SNU
+  bp = bread(ip->dev, IBLOCK(ip->inum));
+#else
   bp = bread(ip->dev, IBLOCK(ip->inum, sb));
+#endif
   dip = (struct dinode*)bp->data + ip->inum%IPB;
   dip->type = ip->type;
   dip->major = ip->major;
@@ -306,7 +380,11 @@ ilock(struct inode *ip)
   acquiresleep(&ip->lock);
 
   if(ip->valid == 0){
+#ifdef SNU
+    bp = bread(ip->dev, IBLOCK(ip->inum));
+#else
     bp = bread(ip->dev, IBLOCK(ip->inum, sb));
+#endif
     dip = (struct dinode*)bp->data + ip->inum%IPB;
     ip->type = dip->type;
     ip->major = dip->major;
@@ -379,7 +457,11 @@ ireclaim(int dev)
 {
   for (int inum = 1; inum < sb.ninodes; inum++) {
     struct inode *ip = 0;
+#ifdef SNU
+    struct buf *bp = bread(dev, IBLOCK(inum));
+#else
     struct buf *bp = bread(dev, IBLOCK(inum, sb));
+#endif
     struct dinode *dip = (struct dinode *)bp->data + inum % IPB;
     if (dip->type != 0 && dip->nlink == 0) {  // is an orphaned inode
       printf("ireclaim: orphaned inode %d\n", inum);
@@ -443,6 +525,54 @@ bmap(struct inode *ip, uint bn)
     brelse(bp);
     return addr;
   }
+  bn -= NINDIRECT;
+
+#ifdef SNU
+  // Double indirect: bn 0-1023 (4 secondary indirect blocks * 256 each)
+  if(bn < NINDIRECT * 4){
+    uint di_idx = bn / NINDIRECT;   // Which secondary indirect block (0-3)
+    uint ind_idx = bn % NINDIRECT;  // Index within that indirect block (0-255)
+
+    // Allocate double-indirect block if needed (addrs[NDIRECT+1] = addrs[12])
+    if((addr = ip->addrs[NDIRECT + 1]) == 0){
+      addr = balloc(ip->dev);
+      if(addr == 0)
+        return 0;
+      ip->addrs[NDIRECT + 1] = addr;
+    }
+
+    // Read double-indirect block
+    bp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    a = (uint*)bp->data;
+
+    // Allocate secondary indirect block if needed
+    if((addr = a[di_idx]) == 0){
+      addr = balloc(ip->dev);
+      if(addr == 0){
+        brelse(bp);
+        return 0;
+      }
+      a[di_idx] = addr;
+      log_write(bp);
+    }
+    brelse(bp);
+
+    // Read secondary indirect block
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+
+    // Allocate data block if needed
+    if((addr = a[ind_idx]) == 0){
+      addr = balloc(ip->dev);
+      if(addr){
+        a[ind_idx] = addr;
+        log_write(bp);
+      }
+    }
+    brelse(bp);
+    return addr;
+  }
+#endif
 
   panic("bmap: out of range");
 }
@@ -474,6 +604,30 @@ itrunc(struct inode *ip)
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
   }
+
+#ifdef SNU
+  // Free double-indirect blocks
+  if(ip->addrs[NDIRECT + 1]){
+    struct buf *dibp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    uint *dia = (uint*)dibp->data;
+
+    for(i = 0; i < 4; i++){  // Only 4 secondary blocks used
+      if(dia[i]){
+        bp = bread(ip->dev, dia[i]);
+        a = (uint*)bp->data;
+        for(j = 0; j < NINDIRECT; j++){
+          if(a[j])
+            bfree(ip->dev, a[j]);
+        }
+        brelse(bp);
+        bfree(ip->dev, dia[i]);
+      }
+    }
+    brelse(dibp);
+    bfree(ip->dev, ip->addrs[NDIRECT + 1]);
+    ip->addrs[NDIRECT + 1] = 0;
+  }
+#endif
 
   ip->size = 0;
   iupdate(ip);
