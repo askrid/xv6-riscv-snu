@@ -37,6 +37,7 @@ struct gdt_entry {
   uint freeinodes;  // Number of free inodes in block group i
   uint freeblocks;  // Number of free data blocks in block group i
   uint ndirs;       // Number of allocated directories in block group i
+  uint last_alloc;  // Last allocated block index within this BG
 };
 
 #ifndef NBG

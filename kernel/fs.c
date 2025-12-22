@@ -113,10 +113,13 @@ balloc(uint dev, int bghint)
       release(&gdtlock);
       continue;
     }
+    uint start = gdt.bg[bg].last_alloc + 1;
     release(&gdtlock);
 
     bp = bread(dev, BG_BITMAP(bg));
-    for(bi = 0; bi < DATA_PER_BG; bi++){
+    // Search from last_alloc+1, wrapping around for contiguous allocation
+    for(int j = 0; j < DATA_PER_BG; j++){
+      bi = (start + j) % DATA_PER_BG;
       m = 1 << (bi % 8);
       if((bp->data[bi/8] & m) == 0){  // Is block free?
         bp->data[bi/8] |= m;  // Mark block in use
@@ -126,6 +129,7 @@ balloc(uint dev, int bghint)
         bzero(dev, block);
         acquire(&gdtlock);
         gdt.bg[bg].freeblocks--;
+        gdt.bg[bg].last_alloc = bi;
         release(&gdtlock);
         return block;
       }
