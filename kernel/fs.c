@@ -111,9 +111,11 @@ balloc(uint dev, int bghint)
         brelse(bp);
         uint block = BG_DATA(bg) + bi;
         bzero(dev, block);
+#ifdef PART3
         acquire(&gdtlock);
         gdt.bg[bg].freeblocks--;
         release(&gdtlock);
+#endif
         return block;
       }
     }
@@ -157,27 +159,20 @@ bfree(int dev, uint b)
   struct buf *bp;
   int bi, m;
 
-  if(b < HEADER_BLOCKS)
-    panic("bfree: freeing header block");
-
   int bg = (b - HEADER_BLOCKS) / BLOCKS_PER_BG;
-  if(bg < 0 || bg >= NBG)
-    panic("bfree: invalid block group");
-
-  bi = b - BG_DATA(bg);
-  if(bi < 0 || bi >= DATA_PER_BG)
-    panic("bfree: block not in data region");
-
   bp = bread(dev, BG_BITMAP(bg));
+  bi = b - BG_DATA(bg);
   m = 1 << (bi % 8);
   if((bp->data[bi/8] & m) == 0)
     panic("freeing free block");
   bp->data[bi/8] &= ~m;
   log_write(bp);
   brelse(bp);
+#ifdef PART3
   acquire(&gdtlock);
   gdt.bg[bg].freeblocks++;
   release(&gdtlock);
+#endif
 #else
   struct buf *bp;
   int bi, m;
@@ -291,6 +286,7 @@ ialloc(uint dev, short type, int bghint)
   struct buf *bp;
   struct dinode *dip;
 
+#ifdef PART3
   // For directories: find BG with best score (high freeinodes, low ndirs)
   if(type == T_DIR) {
     int best_bg = -1;
@@ -311,6 +307,7 @@ ialloc(uint dev, short type, int bghint)
     if(best_bg >= 0)
       bghint = best_bg;
   }
+#endif
 
   // Try bghint first, then search outward
   for(int offset = 0; offset < NBG; offset++){
@@ -332,11 +329,13 @@ ialloc(uint dev, short type, int bghint)
         dip->type = type;
         log_write(bp);   // mark it allocated on the disk
         brelse(bp);
+#ifdef PART3
         acquire(&gdtlock);
         gdt.bg[bg].freeinodes--;
         if(type == T_DIR)
           gdt.bg[bg].ndirs++;
         release(&gdtlock);
+#endif
         return iget(dev, inum);
       }
       brelse(bp);
@@ -720,6 +719,7 @@ itrunc(struct inode *ip)
     ip->addrs[NDIRECT + 1] = 0;
   }
 
+#ifdef PART3
   // Update GDT counts with locking
   int bg = (ip->inum / IPB) / INODE_PER_BG;
   acquire(&gdtlock);
@@ -727,6 +727,7 @@ itrunc(struct inode *ip)
   if(ip->type == T_DIR)
     gdt.bg[bg].ndirs--;
   release(&gdtlock);
+#endif
 #endif
 
   ip->size = 0;
