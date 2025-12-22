@@ -45,6 +45,7 @@ uint freeblock;
 struct gdt_t gdt;           // GDT structure
 uint used_data_bg[NBG];     // Data blocks used per group
 uint used_inodes_bg[NBG];   // Inodes used per group (for GDT)
+uint dirs_per_bg[NBG];      // Directories per group (for ndirs)
 #endif
 
 
@@ -138,6 +139,7 @@ main(int argc, char *argv[])
   for(i = 0; i < NBG; i++){
     used_data_bg[i] = 0;
     used_inodes_bg[i] = 0;
+    dirs_per_bg[i] = 0;
   }
 #else
   // Original xv6 layout
@@ -234,6 +236,7 @@ main(int argc, char *argv[])
   for(i = 0; i < NBG; i++){
     gdt.bg[i].freeinodes = xint(INODE_PER_BG * IPB - used_inodes_bg[i]);
     gdt.bg[i].freeblocks = xint(DATA_PER_BG - used_data_bg[i]);
+    gdt.bg[i].ndirs = xint(dirs_per_bg[i]);
   }
   memset(buf, 0, sizeof(buf));
   memmove(buf, &gdt, sizeof(gdt));
@@ -308,6 +311,8 @@ ialloc(ushort type)
   // Track which block group this inode belongs to
   int bg = (inum / IPB) / INODE_PER_BG;
   used_inodes_bg[bg]++;
+  if(type == T_DIR)
+    dirs_per_bg[bg]++;
 #endif
 
   bzero(&din, sizeof(din));

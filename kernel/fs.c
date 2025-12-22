@@ -28,6 +28,7 @@ struct superblock sb;
 
 #ifdef SNU
 struct gdt_t gdt;
+struct spinlock gdtlock;
 #endif
 
 // Read the super block.
@@ -62,6 +63,7 @@ fsinit(int dev) {
     panic("invalid file system");
 
 #ifdef SNU
+  initlock(&gdtlock, "gdt");
   readgdt(dev, 2 + sb.nlog, &gdt);
 #endif
 
@@ -109,7 +111,9 @@ balloc(uint dev, int bghint)
         brelse(bp);
         uint block = BG_DATA(bg) + bi;
         bzero(dev, block);
+        acquire(&gdtlock);
         gdt.bg[bg].freeblocks--;
+        release(&gdtlock);
         return block;
       }
     }
@@ -171,7 +175,9 @@ bfree(int dev, uint b)
   bp->data[bi/8] &= ~m;
   log_write(bp);
   brelse(bp);
+  acquire(&gdtlock);
   gdt.bg[bg].freeblocks++;
+  release(&gdtlock);
 #else
   struct buf *bp;
   int bi, m;
@@ -285,6 +291,27 @@ ialloc(uint dev, short type, int bghint)
   struct buf *bp;
   struct dinode *dip;
 
+  // For directories: find BG with best score (high freeinodes, low ndirs)
+  if(type == T_DIR) {
+    int best_bg = -1;
+    int best_score = -1;
+    acquire(&gdtlock);
+    for(int bg = 0; bg < NBG; bg++) {
+      if(gdt.bg[bg].freeinodes == 0)
+        continue;
+      // Score = freeinodes - (ndirs * weight)
+      // Prefer BGs with more free inodes and fewer directories
+      int score = gdt.bg[bg].freeinodes - (gdt.bg[bg].ndirs * 10);
+      if(score > best_score) {
+        best_score = score;
+        best_bg = bg;
+      }
+    }
+    release(&gdtlock);
+    if(best_bg >= 0)
+      bghint = best_bg;
+  }
+
   // Try bghint first, then search outward
   for(int offset = 0; offset < NBG; offset++){
     int bg = (bghint >= 0 && bghint < NBG) ?
@@ -305,7 +332,11 @@ ialloc(uint dev, short type, int bghint)
         dip->type = type;
         log_write(bp);   // mark it allocated on the disk
         brelse(bp);
+        acquire(&gdtlock);
         gdt.bg[bg].freeinodes--;
+        if(type == T_DIR)
+          gdt.bg[bg].ndirs++;
+        release(&gdtlock);
         return iget(dev, inum);
       }
       brelse(bp);
@@ -689,9 +720,13 @@ itrunc(struct inode *ip)
     ip->addrs[NDIRECT + 1] = 0;
   }
 
-  // Update GDT free inode count
+  // Update GDT counts with locking
   int bg = (ip->inum / IPB) / INODE_PER_BG;
+  acquire(&gdtlock);
   gdt.bg[bg].freeinodes++;
+  if(ip->type == T_DIR)
+    gdt.bg[bg].ndirs--;
+  release(&gdtlock);
 #endif
 
   ip->size = 0;

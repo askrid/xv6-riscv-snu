@@ -36,9 +36,7 @@ struct superblock {
 struct gdt_entry {
   uint freeinodes;  // Number of free inodes in block group i
   uint freeblocks;  // Number of free data blocks in block group i
-
-  // <you may add your own fields here for xFFS> 
-
+  uint ndirs;       // Number of allocated directories in block group i
 };
 
 #ifndef NBG
