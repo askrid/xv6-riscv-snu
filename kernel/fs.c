@@ -85,17 +85,6 @@ bzero(int dev, int bno)
 
 // Blocks.
 
-#ifdef SNU
-static inline uint
-bgcand(uint bghint, uint i)
-{
-  int off = (i + 1) / 2 * (i % 2 ? 1 : -1); // 0, 1, -1, 2, -2, ...
-  return (0 <= bghint && bghint < NBG)
-    ? ((bghint + off) % NBG + NBG) % NBG
-    : ((off % NBG) + NBG) % NBG;
-}
-#endif
-
 // Allocate a zeroed disk block.
 // returns 0 if out of disk space.
 #ifdef SNU
@@ -105,8 +94,8 @@ balloc(uint dev, int bghint)
   int bi, m;
   struct buf *bp;
 
-  for(int i = 0; i < NBG; i++){
-    uint bg = bgcand(bghint, i);
+  for(int off = 0; off < NBG; off++){
+    uint bg = (0 <= bghint && bghint < NBG) ? (bghint + off) % NBG : off;
 
     acquire(&gdtlock);
     if(gdt.bg[bg].freeblocks == 0) {
@@ -320,8 +309,8 @@ ialloc(uint dev, short type, int bghint)
       bghint = best_bg;
   }
 
-  for(int i = 0; i < NBG; i++){
-    uint bg = bgcand(bghint, i);
+  for(int off = 0; off < NBG; off++){
+    uint bg = (0 <= bghint && bghint < NBG) ? (bghint + off) % NBG : off;
 
     acquire(&gdtlock);
     if(gdt.bg[bg].freeinodes == 0) {
