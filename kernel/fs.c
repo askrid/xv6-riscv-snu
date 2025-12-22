@@ -285,24 +285,17 @@ ialloc(uint dev, short type, int bghint)
   struct buf *bp;
   struct dinode *dip;
 
-  // For directories: find nearby BG with best capacity ratio
   if(type == T_DIR) {
     int best_bg = -1;
     int best_score = -1;
     acquire(&gdtlock);
-    // Only consider nearby BGs (parent ± 2) for locality
-    for(int d = 0; d <= 2; d++) {
-      for(int sign = (d == 0 ? 1 : -1); sign <= 1; sign += 2) {
-        int bg = bghint + d * sign;
-        if(bg < 0 || bg >= NBG)
-          continue;
-        if(gdt.bg[bg].freeinodes == 0)
-          continue;
-        int score = gdt.bg[bg].freeinodes - 20 * gdt.bg[bg].ndirs;
-        if(score > best_score) {
-          best_score = score;
-          best_bg = bg;
-        }
+    for(int bg = 0; bg < NBG; bg++) {
+      if(gdt.bg[bg].freeinodes == 0)
+        continue;
+      int score = gdt.bg[bg].freeinodes - (30 * gdt.bg[bg].ndirs);
+      if(score > best_score) {
+        best_score = score;
+        best_bg = bg;
       }
     }
     release(&gdtlock);
