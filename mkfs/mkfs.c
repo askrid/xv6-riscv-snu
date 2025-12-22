@@ -237,7 +237,6 @@ main(int argc, char *argv[])
     gdt.bg[i].freeinodes = xint(INODE_PER_BG * IPB - used_inodes_bg[i]);
     gdt.bg[i].freeblocks = xint(DATA_PER_BG - used_data_bg[i]);
     gdt.bg[i].ndirs = xint(dirs_per_bg[i]);
-    gdt.bg[i].last_alloc = xint(0);
   }
   memset(buf, 0, sizeof(buf));
   memmove(buf, &gdt, sizeof(gdt));

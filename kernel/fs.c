@@ -102,13 +102,10 @@ balloc(uint dev, int bghint)
       release(&gdtlock);
       continue;
     }
-    uint start = gdt.bg[bg].last_alloc + 1;
     release(&gdtlock);
 
     bp = bread(dev, BG_BITMAP(bg));
-    // Search from last_alloc+1, wrapping around for contiguous allocation
-    for(int j = 0; j < DATA_PER_BG; j++){
-      bi = (start + j) % DATA_PER_BG;
+    for(bi = 0; bi < DATA_PER_BG; bi++){
       m = 1 << (bi % 8);
       if((bp->data[bi/8] & m) == 0){  // Is block free?
         bp->data[bi/8] |= m;  // Mark block in use
@@ -118,7 +115,6 @@ balloc(uint dev, int bghint)
         bzero(dev, block);
         acquire(&gdtlock);
         gdt.bg[bg].freeblocks--;
-        gdt.bg[bg].last_alloc = bi;
         release(&gdtlock);
         return block;
       }
@@ -129,68 +125,6 @@ balloc(uint dev, int bghint)
   return 0;
 }
 
-// Allocate up to 'count' contiguous blocks, storing them in blocks[].
-// Returns actual number of contiguous blocks allocated (at least 1 on success, 0 on failure).
-static int
-balloc_extent(uint dev, int bghint, int count, uint *blocks)
-{
-  int bi, m;
-  struct buf *bp;
-
-  if(count <= 0) return 0;
-
-  for(int off = 0; off < NBG; off++){
-    uint bg = (0 <= bghint && bghint < NBG) ? (bghint + off) % NBG : off;
-
-    acquire(&gdtlock);
-    if(gdt.bg[bg].freeblocks == 0) {
-      release(&gdtlock);
-      continue;
-    }
-    uint start = gdt.bg[bg].last_alloc + 1;
-    release(&gdtlock);
-
-    bp = bread(dev, BG_BITMAP(bg));
-
-    // Find first free block
-    for(int j = 0; j < DATA_PER_BG; j++){
-      bi = (start + j) % DATA_PER_BG;
-      m = 1 << (bi % 8);
-      if((bp->data[bi/8] & m) == 0){  // Found first free block
-        // Try to allocate up to 'count' contiguous blocks
-        int allocated = 0;
-        int first_bi = bi;
-
-        while(allocated < count && bi < DATA_PER_BG){
-          m = 1 << (bi % 8);
-          if((bp->data[bi/8] & m) != 0)  // Block not free
-            break;
-          bp->data[bi/8] |= m;  // Mark block in use
-          blocks[allocated] = BG_DATA(bg) + bi;
-          allocated++;
-          bi++;
-        }
-
-        log_write(bp);
-        brelse(bp);
-
-        // Zero all allocated blocks
-        for(int k = 0; k < allocated; k++){
-          bzero(dev, blocks[k]);
-        }
-
-        acquire(&gdtlock);
-        gdt.bg[bg].freeblocks -= allocated;
-        gdt.bg[bg].last_alloc = first_bi + allocated - 1;
-        release(&gdtlock);
-
-        return allocated;
-      }
-    }
-    brelse(bp);
-  }
-  return 0;
-}
 #else
 static uint
 balloc(uint dev)
@@ -364,8 +298,7 @@ ialloc(uint dev, short type, int bghint)
           continue;
         if(gdt.bg[bg].freeinodes == 0)
           continue;
-        // Capacity ratio: freeinodes per directory
-        int score = gdt.bg[bg].freeinodes / (gdt.bg[bg].ndirs + 1);
+        int score = gdt.bg[bg].freeinodes - 20 * gdt.bg[bg].ndirs;
         if(score > best_score) {
           best_score = score;
           best_bg = bg;
@@ -679,27 +612,10 @@ bmap(struct inode *ip, uint bn)
     a = (uint*)bp->data;
     if((addr = a[bn]) == 0){
 #ifdef SNU
-      // Only pre-allocate for large files (bn >= 32 means file has 43+ blocks)
-      if(bn >= 32){
-        int want = NINDIRECT - bn;
-        if(want > 8) want = 8;
-        uint blocks[8];
-        int got = balloc_extent(ip->dev, bghint, want, blocks);
-        if(got > 0){
-          for(int i = 0; i < got && bn + i < NINDIRECT; i++){
-            if(a[bn + i] == 0)
-              a[bn + i] = blocks[i];
-          }
-          log_write(bp);
-          addr = a[bn];
-        }
-      } else {
-        // Small-ish file: single block allocation
-        addr = balloc(ip->dev, bghint);
-        if(addr){
-          a[bn] = addr;
-          log_write(bp);
-        }
+      addr = balloc(ip->dev, bghint);
+      if(addr){
+        a[bn] = addr;
+        log_write(bp);
       }
 #else
       addr = balloc(ip->dev);
@@ -750,18 +666,10 @@ bmap(struct inode *ip, uint bn)
 
     // Allocate data block if needed
     if((addr = a[ind_idx]) == 0){
-      // Double-indirect = large file, pre-allocate 8 contiguous blocks
-      int want = NINDIRECT - ind_idx;
-      if(want > 8) want = 8;
-      uint blocks[8];
-      int got = balloc_extent(ip->dev, bghint, want, blocks);
-      if(got > 0){
-        for(int i = 0; i < got && ind_idx + i < NINDIRECT; i++){
-          if(a[ind_idx + i] == 0)
-            a[ind_idx + i] = blocks[i];
-        }
+      addr = balloc(ip->dev, bghint);
+      if (addr) {
+        a[ind_idx] = addr;
         log_write(bp);
-        addr = a[ind_idx];
       }
     }
     brelse(bp);
