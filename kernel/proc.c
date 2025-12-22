@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
 
 struct cpu cpus[NCPU];
 
@@ -688,5 +689,11 @@ procdump(void)
   printf("recent seek distance:\t%u\n", dd_seek_dist);
   printf("total seek distance:\t%u\n", dd_seek_dist_total);
   dd_seek_dist = 0;
+  extern struct gdt_t gdt;
+  for (int i=0; i<NBG; i++) {
+    printf("bg[%d] freeinodes: %d\t", i, gdt.bg[i].freeinodes);
+    printf("freeblocks: %d\t", gdt.bg[i].freeblocks);
+    printf("ndirs: %d\t\n", gdt.bg[i].ndirs);
+  }
 #endif
 }

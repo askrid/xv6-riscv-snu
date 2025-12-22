@@ -526,11 +526,14 @@ sys_sync(void)
 {
   extern struct superblock sb;
   extern struct gdt_t gdt;
+  extern struct spinlock gdtlock;
   struct buf *bp;
 
   // Write GDT to disk (block 39 = 2 + nlog)
   bp = bread(ROOTDEV, 2 + sb.nlog);
+  acquire(&gdtlock);
   memmove(bp->data, &gdt, sizeof(gdt));
+  release(&gdtlock);
   bwrite(bp);  // Direct write, not journaled
   brelse(bp);
 
