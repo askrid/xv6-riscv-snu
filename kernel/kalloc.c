@@ -27,7 +27,13 @@ void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+#ifdef GRADING
+  // reserve the ramdisk (fs.img at RAMDISK) from the allocator.
+  freerange(end, (void*)RAMDISK);
+  freerange((void*)(RAMDISK + RAMDISKSZ), (void*)PHYSTOP);
+#else
   freerange(end, (void*)PHYSTOP);
+#endif
 }
 
 void

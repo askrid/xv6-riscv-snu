@@ -7,7 +7,7 @@ SECTIONS
    * ensure that entry.S / _entry is at 0x80000000,
    * where qemu's -kernel jumps.
    */
-  . = 0x80000000;
+  . = DEFINED(grading) ? 0x80200000 : 0x80000000;
 
   .text : {
     kernel/entry.o(_entry)

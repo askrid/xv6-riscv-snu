@@ -23,6 +23,22 @@ main(void)
   dup(0);  // stdout
   dup(0);  // stderr
 
+#ifdef GRADING
+  {
+    char *targv[] = { "usertests", 0 };
+    int tp = fork();
+    if(tp == 0){
+      exec(targv[0], targv);
+      printf("init: exec %s failed\n", targv[0]);
+      exit(1);
+    }
+    int wp;
+    while((wp = wait((int *) 0)) >= 0 && wp != tp)
+      ;
+    printf("init: %s done\n", targv[0]);
+  }
+#endif
+
   for(;;){
     printf("init: starting sh\n");
     pid = fork();

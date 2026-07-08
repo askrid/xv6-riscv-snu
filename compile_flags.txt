@@ -1,0 +1,8 @@
+--target=riscv64-unknown-elf
+-ffreestanding
+-nostdlib
+-fno-common
+-mcmodel=medany
+-DSNU
+-DGRADING
+-I.

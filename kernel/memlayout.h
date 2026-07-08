@@ -35,9 +35,17 @@
 
 // the kernel expects there to be RAM
 // for use by the kernel and user pages
-// from physical address 0x80000000 to PHYSTOP.
+// from physical address KERNBASE to PHYSTOP.
+#ifdef GRADING
+#define KERNBASE 0x80200000L
+#define PHYSTOP  (KERNBASE + 128*1024*1024)
+// fs.img (ramdisk) is loaded here in place and reserved by kinit.
+#define RAMDISK   (KERNBASE + 0x40000)
+#define RAMDISKSZ (2000 * 1024)
+#else
 #define KERNBASE 0x80000000L
 #define PHYSTOP (KERNBASE + 128*1024*1024)
+#endif
 
 // map the trampoline page to the highest address,
 // in both user and kernel space.

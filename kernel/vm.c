@@ -164,13 +164,44 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
       return -1;
     if(*pte & PTE_V)
       panic("mappages: remap");
-    *pte = PA2PTE(pa) | perm | PTE_V;
+    // kernel pages fault before the trap vector is ready.
+    // user pages get A/D in adfault().
+    int flags = perm | PTE_V;
+    if(!(perm & PTE_U))
+      flags |= PTE_A | PTE_D;
+    *pte = PA2PTE(pa) | flags;
     if(a == last)
       break;
     a += PGSIZE;
     pa += PGSIZE;
   }
   return 0;
+}
+
+// On harts that fault instead of updating A/D in hardware, set A (and D for a
+// store) on a resident page and let the access retry. Returns 1 if handled.
+int
+adfault(pagetable_t pagetable, uint64 va, uint64 scause)
+{
+  pte_t *pte;
+
+  // instr/load/store page fault
+  if(scause != 12 && scause != 13 && scause != 15)  
+    return 0;
+  if(va >= MAXVA || (pte = walk(pagetable, va, 0)) == 0 || (*pte & PTE_V) == 0)
+    return 0;
+
+  // real permission fault, not A/D
+  if((scause == 12 && !(*pte & PTE_X)) ||           
+     (scause == 13 && !(*pte & PTE_R)) ||
+     (scause == 15 && !(*pte & PTE_W)))
+    return 0;
+
+  *pte |= PTE_A;
+  if(scause == 15)
+    *pte |= PTE_D;
+  sfence_vma();
+  return 1;
 }
 
 // create an empty user page table.
